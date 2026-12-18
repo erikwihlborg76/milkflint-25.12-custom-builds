@@ -122,7 +122,7 @@ def metadata(source, image, scratch):
     return destination
 
 
-def check_rootfs(source, squashfs, scratch, reports, expected):
+def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
     with squashfs.open("rb") as file:
         require(file.read(4) == b"hsqs", "FIT rootfs is not SquashFS")
     root = scratch / "root"
@@ -130,10 +130,17 @@ def check_rootfs(source, squashfs, scratch, reports, expected):
     run("unsquashfs", "-no-progress", "-processors", "1", "-d", root, squashfs,
         "etc/apk/repositories.d", "etc/apk/keys", "lib/apk/db/installed",
         "sbin/sysupgrade", "www/milkflint")
-    installed = {line[2:] for line in (root / "lib/apk/db/installed").read_text().splitlines()
-                 if line.startswith("P:")}
-    require(expected <= installed, f"Packages missing from rootfs: {sorted(expected - installed)}")
-    require(not {"wpad-basic-mbedtls", "dnsmasq"} & installed, "Unexpected provider in rootfs")
+    installed = {}
+    for stanza in (root / "lib/apk/db/installed").read_text().strip().split("\n\n"):
+        fields = dict(line.split(":", 1) for line in stanza.splitlines() if ":" in line)
+        installed[fields["P"]] = fields["V"]
+    require(expected <= installed.keys(), f"Packages missing from rootfs: {sorted(expected - installed.keys())}")
+    require(not {"wpad-basic-mbedtls", "dnsmasq"} & installed.keys(), "Unexpected provider in rootfs")
+    (reports / manifest_name).write_text(
+        "".join(f"{name} - {version}\n" for name, version in sorted(installed.items()))
+    )
+    (reports / "kernel-abi.txt").write_text(installed["kernel"] + "\n")
+    print(f"Verified manifest packages: {', '.join(sorted(expected))}")
     apk_dir = root / "etc/apk"
     key = apk_dir / "keys/public-key.pem"
     require(key.read_bytes() == (source / "public-key.pem").read_bytes(),
@@ -210,17 +217,13 @@ def collect(source, root, mode):
         require(profile["supported_devices"] == [BOARD], "Incorrect profile supported devices")
         info = only((item for item in profile["images"] if item["name"] == image.name), "sysupgrade entry")
         require(info["sha256"] == digest(image), "profiles.json checksum mismatch")
-    manifest = target / (image.name.removesuffix("-squashfs-sysupgrade.itb") + ".manifest")
-    installed = {line.split()[0] for line in manifest.read_text().splitlines() if line.strip()}
+    manifest_name = image.name.removesuffix("-squashfs-sysupgrade.itb") + ".manifest"
     expected = set(device_packages(source)) | {
         "milkflint-ui", "milkflint-daemon", "luci", "sqm-scripts", "wpad-mbedtls",
         "kmod-sched-cake", "ethtool",
     }
     if final.get("CONFIG_PACKAGE_milkflint-dns") == "y":
         expected.add("milkflint-dns")
-    require(expected <= installed, f"Packages missing from image: {sorted(expected - installed)}")
-    require(not {"wpad-basic-mbedtls", "dnsmasq"} & installed, "Unexpected default package provider")
-    print(f"Verified manifest packages: {', '.join(sorted(expected))}")
     upstream_sums = target / "sha256sums"
     expected_sums = {}
     for line in upstream_sums.read_text().splitlines():
@@ -231,7 +234,7 @@ def collect(source, root, mode):
         scratch = Path(work)
         shutil.copy2(metadata(source, image, scratch), reports)
         payloads = check_fit(source, image, scratch)
-        check_rootfs(source, payloads["filesystem"], scratch, reports, expected)
+        check_rootfs(source, payloads["filesystem"], scratch, reports, expected, manifest_name)
         recovery_images = list(target.glob(f"*{RECOVERY}"))
         if final.get("CONFIG_TARGET_ROOTFS_INITRAMFS") == "y" or recovery_images:
             recovery = only(recovery_images, "EX5601 recovery FIT")
@@ -241,9 +244,13 @@ def collect(source, root, mode):
             shutil.copy2(recovery, root / "recovery")
         if mode == "full":
             collect_kmods(source, target, root / "kmods", profiles, scratch)
-    for pattern in ("*.buildinfo", "profiles.json", manifest.name, upstream_sums.name):
+    for pattern in ("*.buildinfo", "profiles.json", upstream_sums.name):
         for path in target.glob(pattern):
             shutil.copy2(path, reports)
+    if upstream_manifests := list(target.glob("*.manifest")):
+        (reports / "upstream-manifests").mkdir()
+        for path in upstream_manifests:
+            shutil.copy2(path, reports / "upstream-manifests")
     installation = [path for path in target.glob(f"*-{PROFILE}-*")
                     if path.name.endswith(("-preloader.bin", "-bl31-uboot.fip", "-initramfs-factory.ubi"))]
     if installation:

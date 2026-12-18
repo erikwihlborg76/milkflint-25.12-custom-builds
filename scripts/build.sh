@@ -70,12 +70,12 @@ prepare() {
     shopt -s nullglob
     local patches=("$repo"/patches/*.patch)
     for patch in "${patches[@]}"; do
-        git apply --check "$patch"
-        git apply "$patch"
+        git apply --check --index "$patch"
+        git apply --index "$patch"
         (cd "$repo" && sha256sum "patches/${patch##*/}") >> "$reports/applied-patches.sha256"
     done
-    git diff --name-only HEAD > "$reports/patched-paths.txt"
-    git diff --check
+    git diff --cached --name-only > "$reports/patched-paths.txt"
+    git diff --cached --check
 
     python3 "$repo/scripts/configure.py" merge . "$mode"
     cp .config "$reports/config.requested"

@@ -4,7 +4,7 @@ The review used MilkFlint commit `014f4df1a10d62377f8c3fbf318e6950a41329fe` (1.0
 
 ## Profile history
 
-Upstream's `milkflint/diffconfig` records EX5601 builds from 0.33a through 0.87a with no hardware testing. The earlier history has the profile addition in `0f0528ebfa` and both profiles enabled at the 0.87a tag. Commit `8ab68a7536` disabled both EX5601 profiles for 0.91a. It changed only `milkflint/diffconfig`. No EX5601 DTS, driver, runtime helper or upgrade path was removed by that commit. The profile override restores image selection, and the two local patches address the current upgrade and feed assumptions. [0.87a tag](https://github.com/OddBlueDog/openwrt/tree/milkflint-0.87a) · [0.91a commit](https://github.com/OddBlueDog/openwrt/commit/8ab68a753668dde263e04f6689ddc1df0d8ea6c1)
+Upstream's `milkflint/diffconfig` records EX5601 builds from 0.33a through 0.87a with no hardware testing. The earlier history has the profile addition in `0f0528ebfa` and both profiles enabled at the 0.87a tag. Commit `8ab68a7536` disabled both EX5601 profiles for 0.91a. It changed only `milkflint/diffconfig`. The DTS, driver, runtime helper and upgrade paths remained available. The profile override restores image selection, and local patches address the current upgrade and feed assumptions. [0.87a tag](https://github.com/OddBlueDog/openwrt/tree/milkflint-0.87a) · [0.91a commit](https://github.com/OddBlueDog/openwrt/commit/8ab68a753668dde263e04f6689ddc1df0d8ea6c1)
 
 ## Hardware and software paths
 
@@ -33,3 +33,5 @@ Install optional modules from the signed full artifact for the running firmware.
 ## Build host
 
 The selected GitHub-hosted Ubuntu 24.04 x86-64 job uses GCC 13, GNU make, Python 3.12 and the packages in `scripts/install-deps.sh`. Upstream `include/prereq-build.mk` supplies the host prerequisites and OpenWrt bootstraps the target toolchain. The build derives the Rust channel, components and `aarch64-unknown-linux-musl` target from `milkflint/rust/rust-toolchain.toml`. Daemon and DNS recipes lock their crate versions and use the shared downloads directory. The UI recipe installs built assets. Since the upgrade page changes, CI uses the Node 24 engine range and pnpm version pinned in `milkflint/ui/package.json`, with Playwright, the frozen lockfile and upstream `pnpm package`. [GitHub-hosted runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+The upstream frozen UI install rejected transitive `semver@6.3.1` under pnpm's trust policy. The lockfile patch updates the two affected Babel dependencies to the provenance-backed `semver@6.3.2`, which also contains the December 2026 range parsing fix. The patched frozen install passed with all upstream supply-chain checks enabled. [Semver 6.3.2 release](https://github.com/npm/node-semver/releases/tag/v6.3.2) · [Advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
