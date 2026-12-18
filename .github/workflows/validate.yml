@@ -1,0 +1,77 @@
+name: Validate EX5601 build
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/**
+      - scripts/**
+      - configs/**
+      - patches/**
+  push:
+    paths:
+      - .github/workflows/**
+      - scripts/**
+      - configs/**
+      - patches/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ex5601-validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Lint workflows and scripts
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -color
+          shellcheck scripts/*.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
+          python3 -m compileall -q scripts
+      - name: Prepare OpenWrt dependencies and source
+        id: prepare
+        run: |
+          mkdir -p artifacts/reports
+          bash scripts/install-deps.sh
+          bash scripts/build.sh checkout 2>&1 | tee artifacts/reports/checkout.log
+          bash scripts/build.sh prepare firmware 2>&1 | tee artifacts/reports/configuration.log
+          if grep -q '^milkflint/ui/' artifacts/reports/patched-paths.txt; then echo 'ui=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Validate the full kernel module configuration
+        working-directory: .work/openwrt
+        run: |
+          {
+            python3 ../../scripts/configure.py merge . full
+            make defconfig
+            cp .config ../../artifacts/reports/config.full
+            python3 ../../scripts/configure.py validate . full
+          } 2>&1 | tee ../../artifacts/reports/configuration-full.log
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.prepare.outputs.ui == 'true'
+        with:
+          node-version-file: .work/openwrt/milkflint/ui/package.json
+          package-manager-cache: false
+      - name: Run upstream checks for modified code
+        run: |
+          if grep -q '^milkflint/ui/' artifacts/reports/patched-paths.txt; then corepack enable; fi
+          if grep -q '^milkflint/rust/' artifacts/reports/patched-paths.txt; then bash scripts/build.sh rust; fi
+          bash scripts/build.sh check-ui 2>&1 | tee artifacts/reports/ui.log
+          bash scripts/build.sh check-rust 2>&1 | tee artifacts/reports/rust.log
+      - name: Upload validation reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: milkflint-ex5601-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/reports/

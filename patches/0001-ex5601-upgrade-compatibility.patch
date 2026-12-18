@@ -1,0 +1,84 @@
+diff --git a/milkflint/ui/src/features/upgrade/page.tsx b/milkflint/ui/src/features/upgrade/page.tsx
+index 94357e3b3f..ad4a77bb61 100644
+--- a/milkflint/ui/src/features/upgrade/page.tsx
++++ b/milkflint/ui/src/features/upgrade/page.tsx
+@@ -148,6 +148,8 @@ function Detail({ label, children }: { label: string; children: ReactNode }): Re
+ 
+ export function UpgradePage(): ReactElement {
+   const board = useLive(upgradeQueries.board()).data;
++  const zyxel = board?.board_name === 'zyxel,ex5601-t0-ubootmod';
++  const flint = board?.board_name === 'glinet,gl-mt6000';
+   const checkMutation = useCheckImage();
+   const discardMutation = useDiscardImage();
+   const upgradeMutation = useStartUpgrade();
+@@ -276,7 +278,7 @@ export function UpgradePage(): ReactElement {
+     setStage({ kind: 'upgrading', since, phase: 'starting' });
+     await upgradeMutation.mutateAsync({
+       keep,
+-      force,
++      force: force && flint,
+       onPhase: (phase) => {
+         setStage({ kind: 'upgrading', since, phase });
+       },
+@@ -290,7 +292,7 @@ export function UpgradePage(): ReactElement {
+       : Object.entries(ready.validation.tests ?? {})
+           .filter(([, ok]) => !ok)
+           .map(([name]) => name);
+-  const installable = ready !== undefined && (ready.validation.valid || (force && ready.validation.forceable === true));
++  const installable = ready !== undefined && (ready.validation.valid || (force && flint && ready.validation.forceable === true));
+   const erasing = !keep;
+ 
+   return (
+@@ -381,7 +383,7 @@ export function UpgradePage(): ReactElement {
+                       <span className="text-sm">{keep ? 'Kept' : 'Erased'}</span>
+                     </div>
+                   </Field>
+-                  {!ready.validation.valid && ready.validation.forceable === true && (
++                  {flint && !ready.validation.valid && ready.validation.forceable === true && (
+                     <Field
+                       id="up-force"
+                       label="Install anyway"
+@@ -419,13 +421,20 @@ export function UpgradePage(): ReactElement {
+                   </span>
+                   <input type="file" className="sr-only" accept=".bin,.img,.gz,.itb" onChange={choose} />
+                 </label>
+-                <p className="text-sm text-muted-foreground">
+-                  MilkFlint’s images are on its{' '}
+-                  <a href={RELEASES} target="_blank" rel="noreferrer" className="font-medium link">
+-                    releases page
+-                  </a>
+-                  : take the one ending in sysupgrade.bin.
+-                </p>
++                {zyxel && (
++                  <p className="text-sm text-muted-foreground">
++                    Choose the EX5601-T0 OpenWrt U-Boot image ending in zyxel_ex5601-t0-ubootmod-squashfs-sysupgrade.itb.
++                  </p>
++                )}
++                {flint && (
++                  <p className="text-sm text-muted-foreground">
++                    MilkFlint’s images are on its{' '}
++                    <a href={RELEASES} target="_blank" rel="noreferrer" className="font-medium link">
++                      releases page
++                    </a>
++                    : take the one ending in sysupgrade.bin.
++                  </p>
++                )}
+               </>
+             )}
+           </CardContent>
+diff --git a/package/base-files/files/sbin/sysupgrade b/package/base-files/files/sbin/sysupgrade
+index 0ec099f2cc..627c2d2d03 100755
+--- a/package/base-files/files/sbin/sysupgrade
++++ b/package/base-files/files/sbin/sysupgrade
+@@ -67,6 +67,11 @@ while [ -n "$1" ]; do
+ 	shift;
+ done
+ 
++if [ "$FORCE" = 1 ] && [ "$(board_name)" = zyxel,ex5601-t0-ubootmod ]; then
++	echo "Forced upgrade is disabled on the EX5601 OpenWrt U-Boot layout." >&2
++	exit 1
++fi
++
+ print_help() {
+ 	cat <<EOF
+ Usage: $0 [<upgrade-option>...] <image file or URL>

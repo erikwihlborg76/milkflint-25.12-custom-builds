@@ -1,0 +1,16 @@
+diff --git a/package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults b/package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults
+index 3d1f4155bd..3803087d36 100644
+--- a/package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults
++++ b/package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults
+@@ -14,7 +14,10 @@ arch=$(head -n 1 /etc/apk/arch 2> /dev/null)
+ # CONFIG_VERSION_KMODS_REPO), else MilkFlint's own
+ site=$(sed -n 's#^\(https\{0,1\}://[^/]*\)/targets/.*#\1#p' /etc/apk/repositories.d/kmods.list 2> /dev/null | head -n 1)
+ [ -n "$site" ] || site=https://milkflint-packages.pages.dev
+-if [ -n "$arch" ] && ! grep -q '^@milkflint ' "$list" 2> /dev/null; then
++if [ "$(cat /tmp/sysinfo/board_name 2> /dev/null)" = zyxel,ex5601-t0-ubootmod ]; then
++	# This build has its own APK key. Remove release feeds kept in a backup.
++	rm -f "$list" /etc/apk/repositories.d/kmods.list
++elif [ -n "$arch" ] && ! grep -q '^@milkflint ' "$list" 2> /dev/null; then
+ 	cat > "$list" <<-EOF
+ 	# MilkFlint's own packages (AdGuard Home, banIP), tagged: only what asks
+ 	# for @milkflint comes from here
