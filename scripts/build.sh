@@ -83,6 +83,7 @@ prepare() {
     cp .config "$reports/config.final"
     ./scripts/diffconfig.sh > "$reports/config.diff"
     python3 "$repo/scripts/configure.py" validate . "$mode"
+    bash "$repo/scripts/check-ports.sh" .
     printf '%s\n' "$mode" > "$reports/build-mode.txt"
 }
 

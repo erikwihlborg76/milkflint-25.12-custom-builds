@@ -122,13 +122,18 @@ def metadata(source, image, scratch):
     return destination
 
 
-def check_rootfs(source, squashfs, scratch, reports):
+def check_rootfs(source, squashfs, scratch, reports, expected):
     with squashfs.open("rb") as file:
         require(file.read(4) == b"hsqs", "FIT rootfs is not SquashFS")
     root = scratch / "root"
     # Extract the relevant stock files from the actual firmware filesystem.
     run("unsquashfs", "-no-progress", "-processors", "1", "-d", root, squashfs,
-        "etc/apk/repositories.d", "etc/apk/keys", "sbin/sysupgrade", "www/milkflint")
+        "etc/apk/repositories.d", "etc/apk/keys", "lib/apk/db/installed",
+        "sbin/sysupgrade", "www/milkflint")
+    installed = {line[2:] for line in (root / "lib/apk/db/installed").read_text().splitlines()
+                 if line.startswith("P:")}
+    require(expected <= installed, f"Packages missing from rootfs: {sorted(expected - installed)}")
+    require(not {"wpad-basic-mbedtls", "dnsmasq"} & installed, "Unexpected provider in rootfs")
     apk_dir = root / "etc/apk"
     key = apk_dir / "keys/public-key.pem"
     require(key.read_bytes() == (source / "public-key.pem").read_bytes(),
@@ -148,7 +153,7 @@ def check_rootfs(source, squashfs, scratch, reports):
     shutil.copytree(apk_dir / "keys", reports / "apk-public-keys")
 
 
-def collect_kmods(source, target, destination, kernel, scratch):
+def collect_kmods(source, target, destination, profiles, scratch):
     package_dir = target / "packages"
     index = package_dir / "packages.adb"
     modules = sorted(package_dir.glob("kmod-*.apk"))
@@ -156,18 +161,27 @@ def collect_kmods(source, target, destination, kernel, scratch):
     # Retain all the packages referenced by this signed index. Some kmods
     # require packages from the same directory.
     destination.mkdir()
-    files = [index, *sorted(package_dir.glob("*.apk"))]
-    for path in files:
-        shutil.copy2(path, destination)
     keys = scratch / "keys"
     keys.mkdir()
     shutil.copy2(source / "public-key.pem", keys)
-    shutil.copy2(source / "public-key.pem", destination)
     apk = source / "staging_dir/host/bin/apk"
-    run(apk, "--keys-dir", keys, "verify", *files)
+    run(apk, "--keys-dir", keys, "verify", index)
+    # OpenWrt signs the index. APK verifies the packages against the signed
+    # index at fetch/install time even when an APK has no individual signature.
+    run(apk, "--keys-dir", keys, "--arch", profiles["arch_packages"],
+        "--repositories-file", "/dev/null", "--repository", index.as_uri(),
+        "fetch", "--output", destination, "*")
+    require({file.name for file in destination.glob("*.apk")} ==
+            {file.name for file in package_dir.glob("*.apk")}, "Incomplete APK repository")
+    shutil.copy2(index, destination)
+    shutil.copy2(source / "public-key.pem", destination)
+    kernel = profiles["linux_kernel"]
     abi = f"{kernel['version']}~{kernel['vermagic']}-r{kernel['release']}"
-    package_index = run(apk, "adbdump", index)
-    require(abi in package_index, "Signed APK repository does not reference the matching kernel ABI")
+    packages = json.loads(run(apk, "adbdump", "--format", "json", index))["packages"]
+    for package in packages:
+        if package["name"].startswith("kmod-"):
+            require(f"kernel={abi}" in package.get("depends", []),
+                    f"{package['name']} has a different kernel ABI")
     (destination / "kernel-abi.txt").write_text(abi + "\n")
     print(f"Verified APK index and {len(modules)} kernel modules for ABI {abi}")
 
@@ -217,7 +231,7 @@ def collect(source, root, mode):
         scratch = Path(work)
         shutil.copy2(metadata(source, image, scratch), reports)
         payloads = check_fit(source, image, scratch)
-        check_rootfs(source, payloads["filesystem"], scratch, reports)
+        check_rootfs(source, payloads["filesystem"], scratch, reports, expected)
         recovery_images = list(target.glob(f"*{RECOVERY}"))
         if final.get("CONFIG_TARGET_ROOTFS_INITRAMFS") == "y" or recovery_images:
             recovery = only(recovery_images, "EX5601 recovery FIT")
@@ -226,7 +240,7 @@ def collect(source, root, mode):
             (root / "recovery").mkdir()
             shutil.copy2(recovery, root / "recovery")
         if mode == "full":
-            collect_kmods(source, target, root / "kmods", profiles["linux_kernel"], scratch)
+            collect_kmods(source, target, root / "kmods", profiles, scratch)
     for pattern in ("*.buildinfo", "profiles.json", manifest.name, upstream_sums.name):
         for path in target.glob(pattern):
             shutil.copy2(path, reports)

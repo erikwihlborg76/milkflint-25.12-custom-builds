@@ -13,6 +13,7 @@ REQUIRED = (
     "SIGNED_PACKAGES", "PACKAGE_milkflint-ui", "PACKAGE_milkflint-daemon",
     "PACKAGE_wpad-mbedtls", "PACKAGE_sqm-scripts",
 )
+PROFILE_DEFAULT_PROVIDERS = {"CONFIG_PACKAGE_dnsmasq", "CONFIG_PACKAGE_wpad-basic-mbedtls"}
 
 
 def setting(line):
@@ -70,6 +71,11 @@ def validate(source, wanted, full):
         if actual.get(f"CONFIG_{name}") != "y":
             problems.append(f"required CONFIG_{name}=y")
     for name, value in wanted.items():
+        if name in PROFILE_DEFAULT_PROVIDERS and value == "n" and actual.get(name) == "m":
+            # MODULE_DEFAULT selects profile defaults as build-only packages.
+            # The manifest and the embedded APK database check their exclusion.
+            print(f"{name}=m (available to the build, excluded from the image)")
+            continue
         if actual.get(name, "n") != value:
             problems.append(f"{name}: expected {value}, got {actual.get(name, 'unset')}")
     profiles = [
