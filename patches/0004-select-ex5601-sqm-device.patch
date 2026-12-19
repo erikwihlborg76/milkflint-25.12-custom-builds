@@ -1,0 +1,24 @@
+diff --git a/package/milkflint/milkflint-ui/files/uci-defaults.sh b/package/milkflint/milkflint-ui/files/uci-defaults.sh
+index c6fcb38805..cdd89b08bb 100755
+--- a/package/milkflint/milkflint-ui/files/uci-defaults.sh
++++ b/package/milkflint/milkflint-ui/files/uci-defaults.sh
+@@ -31,6 +31,19 @@ chmod 600 /etc/config/milkflint
+ # that a new install gets and an upgrade doesn't.
+ fresh=
+ [ -n "$(uci -q get milkflint.defaults.ping_off)" ] || fresh=1
++
++# The shipped SQM queue names Flint's WAN. Use the EX5601's configured WAN
++# for a fresh, disabled default queue.
++if [ -n "$fresh" ] &&
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = zyxel,ex5601-t0-ubootmod ] &&
++	[ "$(uci -q get sqm.eth1.enabled)" = 0 ] &&
++	[ "$(uci -q get sqm.eth1.interface)" = eth1 ]; then
++	sqm_wan="$(uci -q get network.wan.device)"
++	if [ -n "$sqm_wan" ]; then
++		uci set "sqm.eth1.interface=$sqm_wan"
++		uci commit sqm
++	fi
++fi
+ if [ -z "$(uci -q get milkflint.defaults.ping_off)" ]; then
+ 	for rule in $(uci -q show firewall | sed -n "s/^firewall\.\([^.]*\)\.name='Allow-Ping'$/\1/p"); do
+ 		uci set "firewall.$rule.enabled=0"

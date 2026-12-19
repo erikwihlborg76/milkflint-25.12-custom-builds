@@ -58,7 +58,7 @@ PY
 }
 
 prepare() {
-    local mode=$1 patch
+    local mode=$1 patch script
     [[ ! -e feeds.conf ]] || die "Unexpected feeds.conf overrides feeds.conf.default."
     ./scripts/feeds update -a
     ./scripts/feeds install -a
@@ -76,6 +76,13 @@ prepare() {
     done
     git diff --cached --name-only > "$reports/patched-paths.txt"
     git diff --cached --check
+    for script in package/base-files/files/sbin/sysupgrade \
+        package/milkflint/milkflint-ui/files/uci-defaults.sh \
+        package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults; do
+        if grep -Fqx "$script" "$reports/patched-paths.txt"; then
+            sh -n "$script"
+        fi
+    done
 
     python3 "$repo/scripts/configure.py" merge . "$mode"
     cp .config "$reports/config.requested"
@@ -101,9 +108,6 @@ check_changes() {
         cd milkflint/rust
         cargo install --locked cargo-deny cargo-audit cargo-nextest cargo-machete
         ./check.sh
-    fi
-    if grep -qx 'package/base-files/files/sbin/sysupgrade' "$reports/patched-paths.txt"; then
-        sh -n "$source_dir/package/base-files/files/sbin/sysupgrade"
     fi
 }
 
