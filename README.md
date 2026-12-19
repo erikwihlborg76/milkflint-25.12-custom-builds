@@ -4,7 +4,7 @@ Experimental MilkFlint firmware for the **Zyxel EX5601-T0 with the OpenWrt U-Boo
 
 ## Build on GitHub Actions
 
-Open [Actions → Build EX5601 firmware](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/workflows/build.yml) and select **Run workflow**. The build defaults to upstream `milkflint-25.12`. Supply a branch, tag or full commit SHA to build another revision. Use `refs/heads/…` or `refs/tags/…` to disambiguate a name. The workflow records the fetched commit and checks it out detached.
+Open [Actions → Build EX5601 firmware](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/workflows/build.yml) and select **Run workflow**. The default `latest` follows the upstream repository's GitHub Latest release. When GitHub has no Latest MilkFlint release, the build selects the most recently published MilkFlint release, including prereleases. The workflow resolves the tag to a commit and records both in the build reports. Supply a branch, tag or full commit SHA to build another revision. Use `refs/heads/…` or `refs/tags/…` to disambiguate a name. [Upstream releases](https://github.com/OddBlueDog/openwrt/releases)
 
 The default **firmware-only** build compiles the modules needed by the selected firmware. **Full** adds the optional kmods selected by upstream `CONFIG_ALL_KMODS` and keeps the upstream mt76 exclusions. **Experimental prerelease** is opt-in on the default branch. The prerelease job requires successful image validation.
 
@@ -21,7 +21,7 @@ bash scripts/install-deps.sh
 corepack enable
 mkdir -p artifacts/reports
 set -o pipefail
-bash scripts/build.sh all milkflint-25.12 firmware 2>&1 | tee artifacts/reports/local-build.log
+bash scripts/build.sh all latest firmware 2>&1 | tee artifacts/reports/local-build.log
 ```
 
 Replace `firmware` with `full` for the larger build. Set `MILKFLINT_WORK_DIR` and `MILKFLINT_ARTIFACTS_DIR` to fresh directories for each run. Commit local changes for an exact reproducible reference. The build records Git status when working from an edited tree. The generated APK signing key is specific to the checkout.

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: MilkFlint branch, tag or full commit SHA
+        description: MilkFlint latest release, branch, tag or full commit SHA
         type: string
-        default: milkflint-25.12
+        default: latest
       full_kmods:
         description: Build the additional supported kernel module packages
         type: boolean
@@ -44,7 +44,7 @@ jobs:
           UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: |
           mkdir -p artifacts/reports
-          bash scripts/build.sh checkout "${UPSTREAM_REF:-milkflint-25.12}" 2>&1 | tee artifacts/reports/checkout.log
+          bash scripts/build.sh checkout "$UPSTREAM_REF" 2>&1 | tee artifacts/reports/checkout.log
       - name: Name artifact
         id: bundle
         run: |

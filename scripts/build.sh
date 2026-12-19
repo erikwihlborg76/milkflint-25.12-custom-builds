@@ -6,7 +6,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=${MILKFLINT_WORK_DIR:-"$repo/.work"}
 artifacts=${MILKFLINT_ARTIFACTS_DIR:-"$repo/artifacts"}
 upstream_url=https://github.com/OddBlueDog/openwrt.git
-default_ref=milkflint-25.12
+default_ref=latest
 
 mkdir -p "$work" "$artifacts/reports"
 work=$(cd "$work" && pwd)
@@ -20,10 +20,15 @@ die() {
 }
 
 checkout() {
-    local ref=$1 sha
+    local ref=$1 sha tag
+    [[ ! -e $source_dir ]] || die "A source checkout already exists at $source_dir. Choose a fresh MILKFLINT_WORK_DIR."
+    if [[ $ref == latest ]]; then
+        tag=$(python3 "$repo/scripts/upstream-release.py")
+        ref=refs/tags/$tag
+        echo "Selected published MilkFlint release $tag"
+    fi
     [[ $ref =~ ^[[:xdigit:]]{40}$ || $ref =~ ^(refs/(heads|tags)/)?[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]] ||
         die "Enter a branch, tag or full commit SHA."
-    [[ ! -e $source_dir ]] || die "A source checkout already exists at $source_dir. Choose a fresh MILKFLINT_WORK_DIR."
     git init --quiet "$source_dir"
     git -C "$source_dir" remote add origin "$upstream_url"
     git -C "$source_dir" fetch --no-tags --depth=1 origin "$ref"
