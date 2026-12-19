@@ -147,9 +147,9 @@ def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
             "Firmware does not trust this build's APK verification key")
     require("Forced upgrade is disabled on the EX5601" in (root / "sbin/sysupgrade").read_text(),
             "Firmware is missing the EX5601 upgrade guard")
-    marker = b"zyxel_ex5601-t0-ubootmod-squashfs-sysupgrade.itb"
-    require(any(marker in file.read_bytes() for file in (root / "www/milkflint").rglob("*.js")),
-            "Firmware is missing the revised EX5601 upgrade UI")
+    redirect = b"window.location.replace('/cgi-bin/luci/admin/system/flash');"
+    require(any(redirect in file.read_bytes() for file in (root / "www/milkflint/assets").glob("*.js")),
+            "Firmware is missing the LuCI upgrade redirect")
     lists = sorted((apk_dir / "repositories.d").glob("*.list"))
     require(lists, "Missing APK distribution repositories")
     for path in lists:
@@ -186,7 +186,7 @@ def collect(source, root):
         require(info["sha256"] == digest(image), "profiles.json checksum mismatch")
     manifest_name = image.name.removesuffix("-squashfs-sysupgrade.itb") + ".manifest"
     expected = set(device_packages(source)) | {
-        "milkflint-ui", "milkflint-daemon", "luci", "sqm-scripts", "wpad-mbedtls",
+        "milkflint-ui", "milkflint-daemon", "luci", "luci-mod-system", "sqm-scripts", "wpad-mbedtls",
         "kmod-sched-cake", "ethtool",
     }
     if final.get("CONFIG_PACKAGE_milkflint-dns") == "y":

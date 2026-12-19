@@ -1,71 +1,3 @@
-diff --git a/milkflint/ui/src/features/upgrade/page.tsx b/milkflint/ui/src/features/upgrade/page.tsx
-index 94357e3b3f..ad4a77bb61 100644
---- a/milkflint/ui/src/features/upgrade/page.tsx
-+++ b/milkflint/ui/src/features/upgrade/page.tsx
-@@ -148,6 +148,8 @@ function Detail({ label, children }: { label: string; children: ReactNode }): Re
- 
- export function UpgradePage(): ReactElement {
-   const board = useLive(upgradeQueries.board()).data;
-+  const zyxel = board?.board_name === 'zyxel,ex5601-t0-ubootmod';
-+  const flint = board?.board_name === 'glinet,gl-mt6000';
-   const checkMutation = useCheckImage();
-   const discardMutation = useDiscardImage();
-   const upgradeMutation = useStartUpgrade();
-@@ -276,7 +278,7 @@ export function UpgradePage(): ReactElement {
-     setStage({ kind: 'upgrading', since, phase: 'starting' });
-     await upgradeMutation.mutateAsync({
-       keep,
--      force,
-+      force: force && flint,
-       onPhase: (phase) => {
-         setStage({ kind: 'upgrading', since, phase });
-       },
-@@ -290,7 +292,7 @@ export function UpgradePage(): ReactElement {
-       : Object.entries(ready.validation.tests ?? {})
-           .filter(([, ok]) => !ok)
-           .map(([name]) => name);
--  const installable = ready !== undefined && (ready.validation.valid || (force && ready.validation.forceable === true));
-+  const installable = ready !== undefined && (ready.validation.valid || (force && flint && ready.validation.forceable === true));
-   const erasing = !keep;
- 
-   return (
-@@ -381,7 +383,7 @@ export function UpgradePage(): ReactElement {
-                       <span className="text-sm">{keep ? 'Kept' : 'Erased'}</span>
-                     </div>
-                   </Field>
--                  {!ready.validation.valid && ready.validation.forceable === true && (
-+                  {flint && !ready.validation.valid && ready.validation.forceable === true && (
-                     <Field
-                       id="up-force"
-                       label="Install anyway"
-@@ -419,13 +421,20 @@ export function UpgradePage(): ReactElement {
-                   </span>
-                   <input type="file" className="sr-only" accept=".bin,.img,.gz,.itb" onChange={choose} />
-                 </label>
--                <p className="text-sm text-muted-foreground">
--                  MilkFlint’s images are on its{' '}
--                  <a href={RELEASES} target="_blank" rel="noreferrer" className="font-medium link">
--                    releases page
--                  </a>
--                  : take the one ending in sysupgrade.bin.
--                </p>
-+                {zyxel && (
-+                  <p className="text-sm text-muted-foreground">
-+                    Choose the EX5601-T0 OpenWrt U-Boot image ending in zyxel_ex5601-t0-ubootmod-squashfs-sysupgrade.itb.
-+                  </p>
-+                )}
-+                {flint && (
-+                  <p className="text-sm text-muted-foreground">
-+                    MilkFlint’s images are on its{' '}
-+                    <a href={RELEASES} target="_blank" rel="noreferrer" className="font-medium link">
-+                      releases page
-+                    </a>
-+                    : take the one ending in sysupgrade.bin.
-+                  </p>
-+                )}
-               </>
-             )}
-           </CardContent>
 diff --git a/package/base-files/files/sbin/sysupgrade b/package/base-files/files/sbin/sysupgrade
 index 0ec099f2cc..627c2d2d03 100755
 --- a/package/base-files/files/sbin/sysupgrade
@@ -82,3 +14,27 @@ index 0ec099f2cc..627c2d2d03 100755
  print_help() {
  	cat <<EOF
  Usage: $0 [<upgrade-option>...] <image file or URL>
+diff --git a/package/milkflint/milkflint-ui/Makefile b/package/milkflint/milkflint-ui/Makefile
+index ba466f3fbc..df18a439da 100644
+--- a/package/milkflint/milkflint-ui/Makefile
++++ b/package/milkflint/milkflint-ui/Makefile
+@@ -50,6 +50,9 @@ define Package/milkflint-ui/install
+ 		$(1)/etc/uci-defaults $(1)/etc/init.d $(1)/usr/libexec/milkflint $(1)/usr/libexec/platform \
+ 		$(1)/etc/hotplug.d/ieee80211 $(1)/etc/hotplug.d/iface $(1)/etc/hotplug.d/net $(1)/lib/preinit $(1)/lib/upgrade $(1)/etc/sysctl.d
+ 	$(CP) ./htdocs/* $(1)/www/milkflint/
++	upgrade_page=$$$$(grep -lE 'export[[:space:]]*\{([^}]*[[:space:],])?UpgradePage[[:space:]]*[,}]' "$(1)"/www/milkflint/assets/*.js); \
++		[ -f "$$$$upgrade_page" ] || { echo "Expected one prebuilt MilkFlint upgrade page" >&2; exit 1; }; \
++		$(INSTALL_DATA) ./files/upgrade-luci.js "$$$$upgrade_page"
+ 	$(INSTALL_BIN) ./files/packet-steering.sh $(1)/usr/libexec/platform/packet-steering.sh
+ 	$(INSTALL_CONF) ./files/flowtable.sysctl $(1)/etc/sysctl.d/20-milkflint-flowtable.conf
+ 	$(INSTALL_DATA) ./files/wifi-aql.hotplug $(1)/etc/hotplug.d/ieee80211/30-milkflint-aql
+diff --git a/package/milkflint/milkflint-ui/files/upgrade-luci.js b/package/milkflint/milkflint-ui/files/upgrade-luci.js
+new file mode 100644
+--- /dev/null
++++ b/package/milkflint/milkflint-ui/files/upgrade-luci.js
+@@ -0,0 +1,5 @@
++// Use LuCI's manual upload workflow for firmware upgrades.
++export function UpgradePage() {
++  window.location.replace('/cgi-bin/luci/admin/system/flash');
++  return null;
++}

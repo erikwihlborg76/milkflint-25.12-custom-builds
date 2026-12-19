@@ -98,17 +98,6 @@ prepare() {
     printf 'firmware\n' > "$reports/build-mode.txt"
 }
 
-build_ui() {
-    if grep -q '^milkflint/ui/' "$reports/patched-paths.txt"; then
-        cd milkflint/ui
-        node --version
-        corepack pnpm --version
-        corepack pnpm install --frozen-lockfile
-        corepack pnpm exec playwright install --with-deps chromium
-        corepack pnpm package
-    fi
-}
-
 resources() {
     local free_kib
     df -h .
@@ -153,7 +142,6 @@ esac
 cd "$source_dir"
 case "$command" in
     rust) install_rust ;;
-    build-ui) build_ui ;;
     prepare) prepare ;;
     resources) resources ;;
     compile) compile ;;
@@ -161,9 +149,8 @@ case "$command" in
         resources
         install_rust
         prepare
-        (build_ui)
         compile
         python3 "$repo/scripts/collect.py" "$source_dir" "$artifacts"
         ;;
-    *) die "Usage: $0 checkout [ref] | rust | prepare | build-ui | resources | compile | all [ref]" ;;
+    *) die "Usage: $0 checkout [ref] | rust | prepare | resources | compile | all [ref]" ;;
 esac
