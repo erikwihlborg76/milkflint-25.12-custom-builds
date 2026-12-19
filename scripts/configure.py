@@ -38,16 +38,10 @@ def settings(lines):
     return result
 
 
-def merged(source, repo, full):
+def merged(source, repo):
     base = (source / "milkflint/diffconfig").read_text().splitlines()
     settings(base)
-    overrides = [
-        line
-        for name in ("zyxel-ex5601-ubootmod", "repositories")
-        for line in (repo / f"configs/{name}.config").read_text().splitlines()
-    ]
-    if not full:
-        overrides.append("# CONFIG_ALL_KMODS is not set")
+    overrides = (repo / "configs/zyxel-ex5601-ubootmod.config").read_text().splitlines()
     changed = settings(overrides)
     return [line for line in base if not setting(line) or setting(line)[0] not in changed] + overrides
 
@@ -64,7 +58,7 @@ def device_packages(source):
     return sorted(item for item in packages[1].split() if not item.startswith("-"))
 
 
-def validate(source, wanted, full):
+def validate(source, wanted):
     actual = settings((source / ".config").read_text().splitlines())
     problems = []
     for name in REQUIRED:
@@ -84,8 +78,6 @@ def validate(source, wanted, full):
     ]
     if profiles != [PROFILE_SYMBOL]:
         problems.append(f"expected only {PROFILE_SYMBOL}, got {profiles}")
-    if (actual.get("CONFIG_ALL_KMODS") == "y") != full:
-        problems.append("CONFIG_ALL_KMODS does not match the requested mode")
     if actual.get("CONFIG_BUILDBOT") in ("m", "y"):
         problems.append("CONFIG_BUILDBOT enables an external OpenWrt kmod feed")
     for package in device_packages(source):
@@ -93,24 +85,22 @@ def validate(source, wanted, full):
             problems.append(f"missing EX5601 package {package}")
     if problems:
         raise ValueError("\n".join(problems))
-    print(f"Configuration verified for {PROFILE} ({'full' if full else 'firmware-only'})")
+    print(f"Configuration verified for {PROFILE} (firmware-only)")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("merge", "validate"))
     parser.add_argument("source", type=Path)
-    parser.add_argument("mode", choices=("firmware", "full"))
     args = parser.parse_args()
     source = args.source
-    full = args.mode == "full"
     try:
-        lines = merged(source, Path(__file__).resolve().parents[1], full)
+        lines = merged(source, Path(__file__).resolve().parents[1])
         if args.command == "merge":
             device_packages(source)
             (source / ".config").write_text("\n".join(lines) + "\n", newline="\n")
         else:
-            validate(source, settings(lines), full)
+            validate(source, settings(lines))
     except ValueError as error:
         parser.exit(1, f"{error}\n")
 

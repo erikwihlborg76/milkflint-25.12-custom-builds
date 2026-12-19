@@ -160,50 +160,17 @@ def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
     shutil.copytree(apk_dir / "keys", reports / "apk-public-keys")
 
 
-def collect_kmods(source, target, destination, profiles, scratch):
-    package_dir = target / "packages"
-    index = package_dir / "packages.adb"
-    modules = sorted(package_dir.glob("kmod-*.apk"))
-    require(modules and index.is_file(), "Full build is missing kmods or its signed APK index")
-    # Retain all the packages referenced by this signed index. Some kmods
-    # require packages from the same directory.
-    destination.mkdir()
-    keys = scratch / "keys"
-    keys.mkdir()
-    shutil.copy2(source / "public-key.pem", keys)
-    apk = source / "staging_dir/host/bin/apk"
-    run(apk, "--keys-dir", keys, "verify", index)
-    # OpenWrt signs the index. APK verifies the packages against the signed
-    # index at fetch/install time even when an APK has no individual signature.
-    run(apk, "--keys-dir", keys, "--arch", profiles["arch_packages"],
-        "--repositories-file", "/dev/null", "--repository", index.as_uri(),
-        "fetch", "--output", destination, "*")
-    require({file.name for file in destination.glob("*.apk")} ==
-            {file.name for file in package_dir.glob("*.apk")}, "Incomplete APK repository")
-    shutil.copy2(index, destination)
-    shutil.copy2(source / "public-key.pem", destination)
-    kernel = profiles["linux_kernel"]
-    abi = f"{kernel['version']}~{kernel['vermagic']}-r{kernel['release']}"
-    packages = json.loads(run(apk, "adbdump", "--format", "json", index))["packages"]
-    for package in packages:
-        if package["name"].startswith("kmod-"):
-            require(f"kernel={abi}" in package.get("depends", []),
-                    f"{package['name']} has a different kernel ABI")
-    (destination / "kernel-abi.txt").write_text(abi + "\n")
-    print(f"Verified APK index and {len(modules)} kernel modules for ABI {abi}")
-
-
 def checksums(root):
     checksumfile = root / "SHA256SUMS"
     # Keep mutable logs outside this inventory so tee can finish writing
-    # after validation. The firmware and matching package repository are covered.
-    files = sorted(path for dirname in ("firmware", "recovery", "installation", "kmods")
+    # after validation.
+    files = sorted(path for dirname in ("firmware", "recovery", "installation")
                    for path in (root / dirname).rglob("*") if path.is_file())
     checksumfile.write_text("".join(f"{digest(path)}  {path.relative_to(root)}\n" for path in files))
     subprocess.run(["sha256sum", "--check", checksumfile.name], cwd=root, check=True)
 
 
-def collect(source, root, mode):
+def collect(source, root):
     target = source / "bin/targets/mediatek/filogic"
     reports = root / "reports"
     final = settings((source / ".config").read_text().splitlines())
@@ -242,8 +209,6 @@ def collect(source, root, mode):
             check_fit(source, recovery, scratch, recovery=True)
             (root / "recovery").mkdir()
             shutil.copy2(recovery, root / "recovery")
-        if mode == "full":
-            collect_kmods(source, target, root / "kmods", profiles, scratch)
     for pattern in ("*.buildinfo", "profiles.json", upstream_sums.name):
         for path in target.glob(pattern):
             shutil.copy2(path, reports)
@@ -268,9 +233,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("mode", choices=("firmware", "full"))
     args = parser.parse_args()
     try:
-        collect(args.source.resolve(), args.output.resolve(), args.mode)
+        collect(args.source.resolve(), args.output.resolve())
     except (ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")

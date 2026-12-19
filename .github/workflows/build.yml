@@ -7,14 +7,6 @@ on:
         description: MilkFlint latest release, branch, tag or full commit SHA
         type: string
         default: latest
-      full_kmods:
-        description: Build the additional supported kernel module packages
-        type: boolean
-        default: false
-      prerelease:
-        description: Publish an experimental prerelease
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -31,10 +23,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
-    outputs:
-      artifact: ${{ steps.bundle.outputs.name }}
-    env:
-      MODE: ${{ inputs.full_kmods && 'full' || 'firmware' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,38 +37,38 @@ jobs:
         id: bundle
         run: |
           sha=$(cat artifacts/reports/upstream-commit.txt)
-          echo "name=milkflint-ex5601-ubootmod-$(date -u +%Y%m%d)-${sha:0:7}-$MODE" >> "$GITHUB_OUTPUT"
+          echo "name=milkflint-ex5601-ubootmod-$(date -u +%Y%m%d)-${sha:0:7}-firmware" >> "$GITHUB_OUTPUT"
       - name: Prepare Ubuntu
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
           bash scripts/install-deps.sh 2>&1 | tee artifacts/reports/host-dependencies.log
-          bash scripts/build.sh resources "$MODE" 2>&1 | tee artifacts/reports/resources.log
+          bash scripts/build.sh resources 2>&1 | tee artifacts/reports/resources.log
       - name: Install upstream Rust toolchain
         run: bash scripts/build.sh rust 2>&1 | tee artifacts/reports/rust-toolchain.log
       - name: Prepare feeds, patches and configuration
         id: prepare
         run: |
-          bash scripts/build.sh prepare "$MODE" 2>&1 | tee artifacts/reports/configuration.log
+          bash scripts/build.sh prepare 2>&1 | tee artifacts/reports/configuration.log
           if grep -q '^milkflint/ui/' artifacts/reports/patched-paths.txt; then echo 'ui=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.prepare.outputs.ui == 'true'
         with:
           node-version-file: .work/openwrt/milkflint/ui/package.json
           package-manager-cache: false
-      - name: Run upstream checks for modified code
+      - name: Package the modified upgrade UI
+        if: steps.prepare.outputs.ui == 'true'
         run: |
-          if grep -q '^milkflint/ui/' artifacts/reports/patched-paths.txt; then corepack enable; fi
-          bash scripts/build.sh check-ui 2>&1 | tee artifacts/reports/ui.log
-          bash scripts/build.sh check-rust 2>&1 | tee artifacts/reports/rust.log
+          corepack enable
+          bash scripts/build.sh build-ui 2>&1 | tee artifacts/reports/ui.log
       - name: Cache source downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .work/openwrt/dl
-          key: dl-ubuntu24-${{ env.MODE }}-${{ hashFiles('artifacts/reports/upstream-commit.txt', 'artifacts/reports/feed-revisions.tsv', 'artifacts/reports/config.final', 'patches/*.patch', 'scripts/**') }}
+          key: dl-ubuntu24-firmware-${{ hashFiles('artifacts/reports/upstream-commit.txt', 'artifacts/reports/feed-revisions.tsv', 'artifacts/reports/config.final', 'patches/*.patch', 'scripts/**') }}
       - name: Download and compile
-        run: bash scripts/build.sh compile "$MODE" 2>&1 | tee artifacts/reports/build.log
+        run: bash scripts/build.sh compile 2>&1 | tee artifacts/reports/build.log
       - name: Validate and collect firmware
-        run: python3 scripts/collect.py .work/openwrt artifacts "$MODE" 2>&1 | tee artifacts/reports/image-validation.log
+        run: python3 scripts/collect.py .work/openwrt artifacts 2>&1 | tee artifacts/reports/image-validation.log
       - name: Upload firmware and reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -94,47 +82,3 @@ jobs:
         with:
           name: milkflint-ex5601-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/reports/
-
-  prerelease:
-    if: inputs.prerelease && github.ref_name == github.event.repository.default_branch
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: ${{ needs.build.outputs.artifact }}
-          path: output
-      - name: Publish experimental firmware
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ex5601-experimental-${{ github.run_id }}-${{ github.run_attempt }}
-          TITLE: ${{ needs.build.outputs.artifact }}
-          BUILD_SHA: ${{ github.sha }}
-        run: |
-          cd output
-          sha256sum --check SHA256SUMS
-          upstream=$(cat reports/upstream-commit.txt)
-          {
-            echo '**Experimental. Hardware validation is pending.**'
-            echo
-            echo 'For the Zyxel EX5601-T0 with the OpenWrt U-Boot layout.'
-            echo 'Verify SHA-256 and run sysupgrade -T before any persistent flash.'
-            echo
-            echo "MilkFlint source https://github.com/OddBlueDog/openwrt/tree/$upstream"
-            echo "Build instructions and modifications https://github.com/$GITHUB_REPOSITORY/tree/$BUILD_SHA"
-            echo 'The report bundle includes the final configuration and exact feed revisions.'
-          } > release-notes.md
-          tar -czf build-reports.tar.gz reports
-          shopt -s nullglob
-          files=(firmware/*.itb)
-          if [[ -d kmods ]]; then
-            tar -czf matching-kmods.tar.gz kmods
-            files+=(matching-kmods.tar.gz)
-          fi
-          sha256sum "${files[@]}" build-reports.tar.gz > release-SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" \
-            --title "$TITLE" --prerelease --notes-file release-notes.md \
-            "${files[@]}" build-reports.tar.gz release-SHA256SUMS

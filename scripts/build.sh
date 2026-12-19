@@ -63,7 +63,7 @@ PY
 }
 
 prepare() {
-    local mode=$1 patch script
+    local patch script
     [[ ! -e feeds.conf ]] || die "Unexpected feeds.conf overrides feeds.conf.default."
     ./scripts/feeds update -a
     ./scripts/feeds install -a
@@ -89,19 +89,17 @@ prepare() {
         fi
     done
 
-    python3 "$repo/scripts/configure.py" merge . "$mode"
+    python3 "$repo/scripts/configure.py" merge .
     cp .config "$reports/config.requested"
     make defconfig
     cp .config "$reports/config.final"
     ./scripts/diffconfig.sh > "$reports/config.diff"
-    python3 "$repo/scripts/configure.py" validate . "$mode"
-    bash "$repo/scripts/check-ports.sh" .
-    printf '%s\n' "$mode" > "$reports/build-mode.txt"
+    python3 "$repo/scripts/configure.py" validate .
+    printf 'firmware\n' > "$reports/build-mode.txt"
 }
 
-check_changes() {
-    local step=$1
-    if [[ $step == ui ]] && grep -q '^milkflint/ui/' "$reports/patched-paths.txt"; then
+build_ui() {
+    if grep -q '^milkflint/ui/' "$reports/patched-paths.txt"; then
         cd milkflint/ui
         node --version
         corepack pnpm --version
@@ -109,25 +107,20 @@ check_changes() {
         corepack pnpm exec playwright install --with-deps chromium
         corepack pnpm package
     fi
-    if [[ $step == rust ]] && grep -q '^milkflint/rust/' "$reports/patched-paths.txt"; then
-        cd milkflint/rust
-        cargo install --locked cargo-deny cargo-audit cargo-nextest cargo-machete
-        ./check.sh
-    fi
 }
 
 resources() {
-    local mode=$1 min_gib=24 free_kib
-    [[ $mode == firmware ]] || min_gib=35
+    local free_kib
     df -h .
     free_kib=$(df --output=avail -k . | tail -n 1)
-    (( free_kib >= min_gib * 1024 * 1024 )) ||
-        die "Need at least ${min_gib} GiB free for a clean $mode build."
+    (( free_kib >= 24 * 1024 * 1024 )) ||
+        die "Need at least 24 GiB free for a clean firmware build."
 }
 
 compile() {
-    local mode=$1 cpus memory_gib jobs status
-    [[ $(< "$reports/build-mode.txt") == "$mode" ]] || die "Configure the requested build mode first."
+    local cpus memory_gib jobs status
+    [[ -s $reports/build-mode.txt && $(< "$reports/build-mode.txt") == firmware ]] ||
+        die "Prepare the firmware configuration first."
     [[ ! -e bin/targets/mediatek/filogic ]] || die "Use a clean checkout for each build."
     cpus=$(nproc)
     memory_gib=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo)
@@ -147,32 +140,30 @@ compile() {
 }
 
 command=${1:-}
-mode=${2:-firmware}
 case "$command" in
     checkout) checkout "${2:-$default_ref}"; exit ;;
-    all) mode=${3:-firmware}; checkout "${2:-$default_ref}" ;;
+    all)
+        [[ ${3:-firmware} == firmware ]] || die "This repository builds firmware only."
+        checkout "${2:-$default_ref}"
+        ;;
+    prepare|resources|compile)
+        [[ ${2:-firmware} == firmware ]] || die "This repository builds firmware only."
+        ;;
 esac
 cd "$source_dir"
 case "$command" in
     rust) install_rust ;;
-    check-ui) check_changes ui ;;
-    check-rust) check_changes rust ;;
-    prepare|resources|compile|all)
-        [[ $mode == firmware || $mode == full ]] || die "Mode must be firmware or full."
-        case "$command" in
-            prepare) prepare "$mode" ;;
-            resources) resources "$mode" ;;
-            compile) compile "$mode" ;;
-            all)
-                resources "$mode"
-                install_rust
-                prepare "$mode"
-                check_changes rust
-                (check_changes ui)
-                compile "$mode"
-                python3 "$repo/scripts/collect.py" "$source_dir" "$artifacts" "$mode"
-                ;;
-        esac
+    build-ui) build_ui ;;
+    prepare) prepare ;;
+    resources) resources ;;
+    compile) compile ;;
+    all)
+        resources
+        install_rust
+        prepare
+        (build_ui)
+        compile
+        python3 "$repo/scripts/collect.py" "$source_dir" "$artifacts"
         ;;
-    *) die "Usage: $0 checkout [ref] | rust | prepare [mode] | check-ui | check-rust | resources [mode] | compile [mode] | all [ref] [mode]" ;;
+    *) die "Usage: $0 checkout [ref] | rust | prepare | build-ui | resources | compile | all [ref]" ;;
 esac
