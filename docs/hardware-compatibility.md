@@ -22,6 +22,8 @@ Upstream's `milkflint/diffconfig` records EX5601 builds from 0.33a through 0.87a
 
 During the source review, the same `ports rss` script was also exercised against fixture sysfs directories representing the EX5601 and Flint 2. That verifies the helper's role selection logic given the expected topology. The kernel's actual netdev registration, interrupt delivery and rates require a router.
 
+OpenWrt's `lib/preinit/02_sysinfo` derives the board name from the live device tree. `lib/preinit/82_config_generate` generates `/etc/board.json` and the initial UCI network config before `/etc/init.d/boot` runs the MilkFlint defaults. The SQM patch can therefore read the EX5601's configured WAN when it handles the shipped disabled queue. The mode switch reads the board WAN role, and the dashboard and bench helpers use `ports rss` or `ports wan` for hardware counters. The remaining `eth1` fallbacks matter when discovery fails. The Wi-Fi page finds radios by reported band and uses `phy0` as a last resort for the regulatory country list.
+
 ## Kernel compatibility and signing
 
 `include/kernel.mk` puts the kernel version, release and vermagic into the APK dependency. The build's `profiles.json` contains those values when upstream produces it. `package/Makefile` signs indexes with a local APK keypair. `package/base-files/Makefile` copies the public key into the firmware. The collector checks the embedded key and records generated APK repository files. A clean checkout generates a fresh key, so comparing only the kernel version or the vermagic is insufficient to establish feed compatibility.
@@ -37,3 +39,9 @@ The selected GitHub-hosted Ubuntu 24.04 x86-64 job uses GCC 13, GNU make, Python
 The upstream frozen UI install rejected transitive `semver@6.3.1` under pnpm's trust policy. The lockfile patch updates the two affected Babel dependencies to the provenance-backed `semver@6.3.2`, which also contains the December 2026 range parsing fix. The patched frozen install passed with all upstream supply-chain checks enabled. [Semver 6.3.2 release](https://github.com/npm/node-semver/releases/tag/v6.3.2) · [Advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
 
 The Ubuntu browser runner installs Quicksand, a font already listed in the upstream Moss theme. This supplies a font for its Chromium layout tests without adding font files to the firmware.
+
+## Existing build evidence
+
+The firmware-only run for upstream `014f4df1a10d62377f8c3fbf318e6950a41329fe` and build revision `c36f3776fdadadd8cbb648a9b99aea1e27480145` compiled on Ubuntu 24.04. It produced a 40,907,042-byte sysupgrade FIT and a 35,439,104-byte recovery FIT. The collector verified the FIT payloads, EX5601 U-Boot device tree and UBI capacity. The extracted manifest includes the MilkFlint UI, daemon, DNS filter, mt76 driver and MT7986 firmware. SHA-256 checks passed for the downloaded files. The kernel ABI is `6.12.121~2e9075bf52500cb95a4106764228024c-r1`. [Firmware artifact](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/runs/50450634367/artifacts/17299021241)
+
+The independent Ubuntu validation run resolved both the firmware-only and full Kconfig modes and passed 1,646 unit tests and 571 browser tests. The full kernel module repository still needs build verification. Physical boot, networking, radio calibration, DFS, offload and sustained-load testing remain pending. [Validation run](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/runs/50450620352)
