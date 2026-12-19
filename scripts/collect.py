@@ -129,7 +129,7 @@ def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
     # Extract the relevant stock files from the actual firmware filesystem.
     run("unsquashfs", "-no-progress", "-processors", "1", "-d", root, squashfs,
         "etc/apk/repositories.d", "etc/apk/keys", "lib/apk/db/installed",
-        "sbin/sysupgrade", "www/milkflint")
+        "sbin/sysupgrade")
     installed = {}
     for stanza in (root / "lib/apk/db/installed").read_text().strip().split("\n\n"):
         fields = dict(line.split(":", 1) for line in stanza.splitlines() if ":" in line)
@@ -145,11 +145,7 @@ def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
     key = apk_dir / "keys/public-key.pem"
     require(key.read_bytes() == (source / "public-key.pem").read_bytes(),
             "Firmware does not trust this build's APK verification key")
-    require("Forced upgrade is disabled on the EX5601" in (root / "sbin/sysupgrade").read_text(),
-            "Firmware is missing the EX5601 upgrade guard")
-    redirect = b"window.location.replace('/cgi-bin/luci/admin/system/flash');"
-    require(any(redirect in file.read_bytes() for file in (root / "www/milkflint/assets").glob("*.js")),
-            "Firmware is missing the LuCI upgrade redirect")
+    require((root / "sbin/sysupgrade").is_file(), "Firmware is missing OpenWrt sysupgrade")
     lists = sorted((apk_dir / "repositories.d").glob("*.list"))
     require(lists, "Missing APK distribution repositories")
     for path in lists:

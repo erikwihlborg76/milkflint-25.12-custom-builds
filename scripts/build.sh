@@ -81,8 +81,7 @@ prepare() {
     done
     git diff --cached --name-only > "$reports/patched-paths.txt"
     git diff --cached --check
-    for script in package/base-files/files/sbin/sysupgrade \
-        package/milkflint/milkflint-ui/files/uci-defaults.sh \
+    for script in package/milkflint/milkflint-ui/files/uci-defaults.sh \
         package/milkflint/milkflint-ui/files/features/pkg-update/uci-defaults; do
         if grep -Fqx "$script" "$reports/patched-paths.txt"; then
             sh -n "$script"

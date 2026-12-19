@@ -1,6 +1,6 @@
 # MilkFlint builds for the Zyxel EX5601-T0
 
-Builds MilkFlint firmware for the **Zyxel EX5601-T0 with the OpenWrt U-Boot layout**. The image includes the kernel modules its packages require. The dashboard's **System → Upgrade** page opens LuCI for manual firmware uploads.
+Builds MilkFlint firmware for the **Zyxel EX5601-T0 with the OpenWrt U-Boot layout**. The image includes the kernel modules its packages require and supports manual firmware uploads through LuCI.
 
 ## Build on GitHub Actions
 
@@ -19,11 +19,11 @@ set -o pipefail
 bash scripts/build.sh all latest 2>&1 | tee artifacts/reports/local-build.log
 ```
 
-Set `MILKFLINT_WORK_DIR` and `MILKFLINT_ARTIFACTS_DIR` to fresh directories for each run. The build applies the EX5601 patches and configuration override to the selected upstream source and packages MilkFlint's prebuilt web assets with the LuCI upgrade redirect.
+Set `MILKFLINT_WORK_DIR` and `MILKFLINT_ARTIFACTS_DIR` to fresh directories for each run. The build applies the EX5601 configuration, SQM WAN default and package-feed fixes. It uses MilkFlint's prebuilt dashboard and OpenWrt's standard sysupgrade scripts.
 
 ## Upgrade
 
-On a router already using the OpenWrt U-Boot layout, back up the configuration and retain a working recovery method. Verify the download with `sha256sum -c SHA256SUMS` and select the image in `firmware/` ending in `-zyxel_ex5601-t0-ubootmod-squashfs-sysupgrade.itb`. Open **Advanced → Open LuCI → System → Backup / Flash Firmware** and select **Flash image…**. Proceed only after the router accepts the image. From the command line, use `sysupgrade -T` for the preflight. The recovery image and installation files are in their own directories. Physical boot and network testing are pending. [Previous validated build](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/runs/50450634367/artifacts/17299021241) · [Hardware checklist](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/blob/36f49295a70b73aceb646ebe869974992a65a3cd/docs/hardware-testing.md)
+On a router already using the OpenWrt U-Boot layout, back up the configuration and retain a working recovery method. Verify the download with `sha256sum -c SHA256SUMS` and select the image in `firmware/` ending in `-zyxel_ex5601-t0-ubootmod-squashfs-sysupgrade.itb`. Open **Advanced → Open LuCI → System → Backup / Flash Firmware** and select **Flash image…**. Proceed only after the router accepts the image, with **Force upgrade** unchecked. From the command line, use `sysupgrade -T` for the preflight. MilkFlint's own upgrade page can point to the author's Flint 2 images. The recovery image and installation files are in their own directories. Physical boot and network testing are pending. [Previous validated build](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/runs/50450634367/artifacts/17299021241) · [Hardware checklist](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/blob/36f49295a70b73aceb646ebe869974992a65a3cd/docs/hardware-testing.md)
 
 ## Licensing
 
