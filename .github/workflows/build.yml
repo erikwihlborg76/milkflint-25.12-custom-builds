@@ -47,6 +47,8 @@ jobs:
               "$build_sha" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$build_sha"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "name=milkflint-ex5601-ubootmod-$(date -u +%Y%m%d)-${sha:0:7}-firmware" >> "$GITHUB_OUTPUT"
+      - name: Check MilkFlint AP interface
+        run: python3 scripts/check-ap-interface.py .work/openwrt 2>&1 | tee artifacts/reports/ap-interface.log
       - name: Prepare Ubuntu
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
