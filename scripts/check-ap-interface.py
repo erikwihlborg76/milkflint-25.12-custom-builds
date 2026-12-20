@@ -46,6 +46,13 @@ def check(source):
     if not re.search(r'"started"\s*:\s*true\b', handler[0]):
         raise ValueError('could not verify the switch reply contains "started": true')
 
+    status = re.search(r'(?ms)^(?P<indent>[ \t]*)pub\s+async\s+fn\s+status\s*\(.*?^(?P=indent)\}', source)
+    if not status:
+        raise ValueError("could not find the status handler")
+    for field in ("mode", "switching", "wan_port", "lan_now", "last"):
+        if not re.search(rf'"{field}"\s*:', status[0]):
+            raise ValueError(f"could not verify the status reply contains {field}")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

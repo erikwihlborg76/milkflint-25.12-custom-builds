@@ -122,14 +122,33 @@ def metadata(source, image, scratch):
     return destination
 
 
-def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name):
+def check_role(source, root, role):
+    overlay = source / "files"
+    for path in ("etc/ex5601-role", "etc/uci-defaults/98-ex5601-role"):
+        require((root / path).read_bytes() == (overlay / path).read_bytes(),
+                f"Wrong firmware contents for {path}")
+    require((root / "etc/ex5601-role").read_text().strip() == role, "Wrong firmware role")
+    init = root / "etc/init.d/ex5601-ap"
+    link = root / "etc/rc.d/S94ex5601-ap"
+    if role == "ap":
+        require(init.stat().st_mode & 0o111 and init.read_bytes() == (overlay / "etc/init.d/ex5601-ap").read_bytes(),
+                "Wrong AP provisioning script")
+        require(link.is_symlink() and link.readlink() == Path("../init.d/ex5601-ap"),
+                "AP provisioning service is not enabled")
+    else:
+        require(not init.exists() and not link.is_symlink(), "Router image has AP provisioning enabled")
+
+
+def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name, role):
     with squashfs.open("rb") as file:
         require(file.read(4) == b"hsqs", "FIT rootfs is not SquashFS")
     root = scratch / "root"
-    # Extract the relevant stock files from the actual firmware filesystem.
+    # Check defaults and installed components in the actual firmware filesystem.
     run("unsquashfs", "-no-progress", "-processors", "1", "-d", root, squashfs,
         "etc/apk/repositories.d", "etc/apk/keys", "lib/apk/db/installed",
-        "sbin/sysupgrade")
+        "sbin/sysupgrade", "etc/ex5601-role", "etc/uci-defaults/98-ex5601-role",
+        "etc/init.d", "etc/rc.d")
+    check_role(source, root, role)
     installed = {}
     for stanza in (root / "lib/apk/db/installed").read_text().strip().split("\n\n"):
         fields = dict(line.split(":", 1) for line in stanza.splitlines() if ":" in line)
@@ -170,7 +189,11 @@ def collect(source, root):
     target = source / "bin/targets/mediatek/filogic"
     reports = root / "reports"
     final = settings((source / ".config").read_text().splitlines())
+    role = (reports / "role.txt").read_text().strip()
+    require(role in ("router", "ap") and final.get("CONFIG_EXTRA_IMAGE_NAME") == f'"{role}"',
+            "Build role and image configuration disagree")
     image = only(target.glob(f"*{UPGRADE}"), "EX5601 sysupgrade FIT")
+    require(image.name.endswith(f"-{role}-mediatek-filogic{UPGRADE}"), "Image name omits the firmware role")
     require(list(target.glob("*sysupgrade*")) == [image], "Unexpected sysupgrade image in build output")
     profiles_path = target / "profiles.json"
     profiles = json.loads(profiles_path.read_text()) if profiles_path.exists() else {}
@@ -197,7 +220,7 @@ def collect(source, root):
         scratch = Path(work)
         shutil.copy2(metadata(source, image, scratch), reports)
         payloads = check_fit(source, image, scratch)
-        check_rootfs(source, payloads["filesystem"], scratch, reports, expected, manifest_name)
+        check_rootfs(source, payloads["filesystem"], scratch, reports, expected, manifest_name, role)
         recovery_images = list(target.glob(f"*{RECOVERY}"))
         if final.get("CONFIG_TARGET_ROOTFS_INITRAMFS") == "y" or recovery_images:
             recovery = only(recovery_images, "EX5601 recovery FIT")
@@ -232,5 +255,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         collect(args.source.resolve(), args.output.resolve())
-    except (ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")

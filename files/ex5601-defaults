@@ -1,0 +1,31 @@
+#!/bin/sh
+# OpenWrt runs this before ordinary networking and before removing the sysupgrade backup.
+[ -r /rom/etc/ex5601-role ] || exit 0
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'zyxel,ex5601-t0-ubootmod' ] || exit 0
+
+pending=/etc/ex5601-ap.pending
+if [ -f /sysupgrade.tgz ] || [ -f /tmp/sysupgrade.tar ]; then
+	rm -f "$pending" || exit 1
+	exit 0
+fi
+
+role=$(cat /rom/etc/ex5601-role) || exit 1
+case "$role" in
+	router) address=10.0.0.1/24 ;;
+	ap) address=192.168.1.1/24 ;;
+	*) exit 1 ;;
+esac
+
+uci -q delete network.lan.ipaddr || :
+uci -q delete network.lan.netmask || :
+uci set network.lan.proto=static || exit 1
+uci add_list "network.lan.ipaddr=$address" || exit 1
+uci set dhcp.lan.ignore=0 || exit 1
+uci set dhcp.lan.start=100 || exit 1
+uci set dhcp.lan.limit=150 || exit 1
+uci commit network || exit 1
+uci commit dhcp || exit 1
+
+if [ "$role" = ap ]; then
+	touch "$pending" || exit 1
+fi

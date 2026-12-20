@@ -7,6 +7,7 @@ work=${MILKFLINT_WORK_DIR:-"$repo/.work"}
 artifacts=${MILKFLINT_ARTIFACTS_DIR:-"$repo/artifacts"}
 upstream_url=https://github.com/OddBlueDog/openwrt.git
 default_ref=latest
+role=${MILKFLINT_ROLE:-router}
 
 mkdir -p "$work" "$artifacts/reports"
 work=$(cd "$work" && pwd)
@@ -18,6 +19,8 @@ die() {
     echo "$*" >&2
     exit 1
 }
+
+case "$role" in router|ap) ;; *) die "Expected router or ap for MILKFLINT_ROLE." ;; esac
 
 checkout() {
     local ref=$1 sha tag
@@ -88,13 +91,23 @@ prepare() {
         fi
     done
 
-    python3 "$repo/scripts/configure.py" merge .
+    install -D -m 0755 "$repo/files/ex5601-defaults" files/etc/uci-defaults/98-ex5601-role
+    printf '%s\n' "$role" > files/etc/ex5601-role
+    sh -n files/etc/uci-defaults/98-ex5601-role
+    if [[ $role == ap ]]; then
+        python3 "$repo/scripts/check-ap-interface.py" .
+        install -D -m 0755 "$repo/files/ex5601-ap" files/etc/init.d/ex5601-ap
+        sh -n files/etc/init.d/ex5601-ap
+    fi
+
+    python3 "$repo/scripts/configure.py" merge . --role "$role"
     cp .config "$reports/config.requested"
     make defconfig
     cp .config "$reports/config.final"
     ./scripts/diffconfig.sh > "$reports/config.diff"
-    python3 "$repo/scripts/configure.py" validate .
+    python3 "$repo/scripts/configure.py" validate . --role "$role"
     printf 'firmware\n' > "$reports/build-mode.txt"
+    printf '%s\n' "$role" > "$reports/role.txt"
 }
 
 resources() {
@@ -109,6 +122,8 @@ compile() {
     local cpus memory_gib jobs status
     [[ -s $reports/build-mode.txt && $(< "$reports/build-mode.txt") == firmware ]] ||
         die "Prepare the firmware configuration first."
+    [[ -s $reports/role.txt && $(< "$reports/role.txt") == "$role" ]] ||
+        die "Prepare the selected role before compiling."
     [[ ! -e bin/targets/mediatek/filogic ]] || die "Use a clean checkout for each build."
     cpus=$(nproc)
     memory_gib=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo)

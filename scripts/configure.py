@@ -38,10 +38,12 @@ def settings(lines):
     return result
 
 
-def merged(source, repo):
+def merged(source, repo, role=None):
     base = (source / "milkflint/diffconfig").read_text().splitlines()
     settings(base)
     overrides = (repo / "configs/zyxel-ex5601-ubootmod.config").read_text().splitlines()
+    if role:
+        overrides.append(f'CONFIG_EXTRA_IMAGE_NAME="{role}"')
     changed = settings(overrides)
     return [line for line in base if not setting(line) or setting(line)[0] not in changed] + overrides
 
@@ -92,10 +94,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("merge", "validate"))
     parser.add_argument("source", type=Path)
+    parser.add_argument("--role", choices=("router", "ap"))
     args = parser.parse_args()
     source = args.source
     try:
-        lines = merged(source, Path(__file__).resolve().parents[1])
+        lines = merged(source, Path(__file__).resolve().parents[1], args.role)
         if args.command == "merge":
             device_packages(source)
             (source / ".config").write_text("\n".join(lines) + "\n", newline="\n")
