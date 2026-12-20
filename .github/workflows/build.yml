@@ -1,6 +1,10 @@
 name: Build EX5601 firmware
 
 on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'
   workflow_dispatch:
     inputs:
       upstream_ref:
@@ -20,7 +24,57 @@ defaults:
     shell: bash
 
 jobs:
+  upstream:
+    name: Decide whether to build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # GitHub requires push access to include draft releases in the listing.
+      contents: write
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      ref: ${{ steps.check.outputs.ref }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'schedule'
+        with:
+          persist-credentials: false
+      - name: Check for existing builds of the latest upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != schedule ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          bash scripts/build.sh checkout latest
+          ref=$(cat artifacts/reports/upstream-ref.txt)
+          sha=$(cat artifacts/reports/upstream-commit.txt)
+          version=$(cat artifacts/reports/upstream-version.txt)
+          built=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq --arg sha "$sha" --arg version "$version" '
+              [ .[][]
+                | select((.body // "") | contains("MilkFlint source commit \($sha)."))
+                | .assets[]?
+                | select(.state == "uploaded" and .size > 0)
+                | .name ]
+              | (index("milkflint-ex5601-ubootmod-router-\($version).zip") != null
+                 and index("milkflint-ex5601-ubootmod-ap-\($version).zip") != null)
+            ')
+          if [[ $built == true ]]; then
+            printf 'MilkFlint %s (%s) already has router and AP release bundles.\n' "$version" "$sha" >> "$GITHUB_STEP_SUMMARY"
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          else
+            printf 'MilkFlint %s (%s) needs a router or AP release bundle.\n' "$version" "$sha" >> "$GITHUB_STEP_SUMMARY"
+            printf 'build=true\nref=%s\nsha=%s\n' "$ref" "$sha" >> "$GITHUB_OUTPUT"
+          fi
+
   source:
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -33,10 +87,15 @@ jobs:
           persist-credentials: false
       - name: Resolve MilkFlint revision
         env:
-          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          UPSTREAM_REF: ${{ needs.upstream.outputs.sha || inputs.upstream_ref || 'latest' }}
+          UPSTREAM_RELEASE_REF: ${{ needs.upstream.outputs.ref }}
         run: |
           mkdir -p artifacts/reports
           bash scripts/build.sh checkout "$UPSTREAM_REF" 2>&1 | tee artifacts/reports/checkout.log
+          if [[ -n $UPSTREAM_RELEASE_REF ]]; then
+            test "$(cat artifacts/reports/upstream-commit.txt)" = "$UPSTREAM_REF"
+            printf '%s\n' "$UPSTREAM_RELEASE_REF" > artifacts/reports/upstream-ref.txt
+          fi
       - name: Record source revisions
         id: revision
         run: |

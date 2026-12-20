@@ -4,6 +4,8 @@
 
 By default, the build checks out the MilkFlint release marked **Latest** in `OddBlueDog/openwrt`. If none is marked **Latest**, it uses the most recently published `milkflint-*` release, including prereleases. Both roles use the same commit, and the bundle records the release ref, version and exact commit in `reports/`. [MilkFlint releases](https://github.com/OddBlueDog/openwrt/releases)
 
+Pushes to `main` and manual starts build both variants. A daily check at 04:17 UTC builds the selected upstream release only when its router or AP release bundle is missing.
+
 ## Router and AP releases
 
 Each successful build produces two draft prereleases and versioned bundles such as `milkflint-ex5601-ubootmod-router-1.0.0b9` and `milkflint-ex5601-ubootmod-ap-1.0.0b9`.
