@@ -33,10 +33,19 @@ jobs:
         run: |
           mkdir -p artifacts/reports
           bash scripts/build.sh checkout "$UPSTREAM_REF" 2>&1 | tee artifacts/reports/checkout.log
-      - name: Name artifact
+      - name: Show source revisions and name artifact
         id: bundle
         run: |
+          ref=$(cat artifacts/reports/upstream-ref.txt)
           sha=$(cat artifacts/reports/upstream-commit.txt)
+          build_sha=$(cat artifacts/reports/build-repo-commit.txt)
+          {
+            printf '### Firmware source revisions\n\n'
+            printf -- "- Upstream ref \`%s\`\n" "$ref"
+            printf -- "- MilkFlint commit [\`%s\`](https://github.com/OddBlueDog/openwrt/commit/%s)\n" "$sha" "$sha"
+            printf -- "- Build repository commit [\`%s\`](%s/%s/commit/%s)\n" \
+              "$build_sha" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$build_sha"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "name=milkflint-ex5601-ubootmod-$(date -u +%Y%m%d)-${sha:0:7}-firmware" >> "$GITHUB_OUTPUT"
       - name: Prepare Ubuntu
         run: |

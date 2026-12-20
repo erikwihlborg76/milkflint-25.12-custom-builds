@@ -4,22 +4,25 @@ Builds MilkFlint firmware for the **Zyxel EX5601-T0 with the OpenWrt U-Boot layo
 
 ## Build on GitHub Actions
 
-Select **Run workflow** on `main` and leave the upstream revision at `latest`. The workflow uses GitHub's Latest MilkFlint release when available and otherwise uses the most recently published MilkFlint release, including prereleases. To reproduce a previous build, enter its recorded commit SHA. [Build workflow](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/workflows/build.yml) · [Upstream releases](https://github.com/OddBlueDog/openwrt/releases)
+Open the **Build EX5601 firmware** workflow and select **Run workflow**. Choose `main` to use the current build scripts in this repository. Leave `upstream_ref` at `latest` to build the MilkFlint release that GitHub marks **Latest** in `OddBlueDog/openwrt`. If that repository has no MilkFlint release marked **Latest**, the workflow picks the most recently published `milkflint-*` release, including prereleases. [Build workflow](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/workflows/build.yml) · [MilkFlint releases](https://github.com/OddBlueDog/openwrt/releases)
 
-Download the firmware and checksums from the run's **Artifacts**. The report bundle records the release ref, exact source and build commits, feeds, patches, configuration, package manifest, and build and image checks.
+### Find the revision used by a run
 
-## Build locally
+The run's **Summary** shows the resolved upstream ref, the exact MilkFlint commit used to build the firmware, and the commit of this build repository. Download the firmware and checksums from **Artifacts**. The bundle's `reports/` directory also records the revisions and the build configuration.
 
-Use Ubuntu 24.04 x86-64 with Rustup and at least 24 GiB free on a case-sensitive filesystem. Under WSL, use the distribution's native filesystem.
+| Report | What it identifies |
+| --- | --- |
+| `upstream-ref.txt` | The resolved MilkFlint release tag, or the branch, tag or SHA entered in `upstream_ref` |
+| `upstream-commit.txt` | The exact `OddBlueDog/openwrt` commit checked out for the build |
+| `build-repo-commit.txt` | The commit in this repository that supplied the workflow, build scripts and EX5601 overrides |
 
-```bash
-bash scripts/install-deps.sh
-mkdir -p artifacts/reports
-set -o pipefail
-bash scripts/build.sh all latest 2>&1 | tee artifacts/reports/local-build.log
-```
+To rebuild from the same MilkFlint source, enter the full SHA from `upstream-commit.txt` in `upstream_ref`. The previous validated run used `014f4df1a10d62377f8c3fbf318e6950a41329fe`, the commit tagged `milkflint-1.0.0b9`. In that run's firmware filename, `r33513-2781973f34` identifies the OpenWrt base revision. [Validated run](https://github.com/erikwihlborg76/milkflint-25.12-custom-builds/actions/runs/50450634367) · [MilkFlint release](https://github.com/OddBlueDog/openwrt/releases/tag/milkflint-1.0.0b9) · [OpenWrt base commit](https://github.com/openwrt/openwrt/commit/2781973f34246c3ec4a06977e5f974c200c397b4)
 
-Set `MILKFLINT_WORK_DIR` and `MILKFLINT_ARTIFACTS_DIR` to fresh directories for each run. The build applies the EX5601 configuration, SQM WAN default and package-feed fixes. It uses MilkFlint's prebuilt dashboard and OpenWrt's standard sysupgrade scripts.
+## EX5601 packages
+
+The OpenWrt U-Boot device profile automatically includes `kmod-mt7915e`, `kmod-mt7986-firmware` and `mt7986-wo-firmware` for Wi-Fi and `kmod-usb3` for USB. The build checks that all four are installed in the image. [Device profile](https://github.com/OddBlueDog/openwrt/blob/014f4df1a10d62377f8c3fbf318e6950a41329fe/target/linux/mediatek/image/filogic.mk#L3830-L3847)
+
+The Filogic kernel config includes the MediaTek switch, MaxLinear Ethernet PHY, SPI-NAND and UBI drivers. The previous image manifest also confirms `fitblk`, `uboot-envtools`, `ubi-utils`, and `luci-mod-system` for the LuCI firmware upload page. No extra package selections are needed for Wi-Fi, Ethernet, USB host or manual LuCI upgrades. [Filogic kernel config](https://github.com/OddBlueDog/openwrt/blob/014f4df1a10d62377f8c3fbf318e6950a41329fe/target/linux/mediatek/filogic/config-6.12)
 
 ## Upgrade
 
