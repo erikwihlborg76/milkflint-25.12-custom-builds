@@ -73,11 +73,10 @@ def check_provisioning(root, patched):
     ):
         raise ValueError("milkflintd no longer packages or dispatches the mode-switch helper")
     if patched:
-        module = read(MODE_SWITCH.with_name("provision.rs"))
-        if not re.search(r'"provision-ap".*?provision\s*::\s*run\s*\(', switch, re.S):
+        if not re.search(r'"provision-ap".*?\bprovision_ap\s*\(', switch, re.S):
             raise ValueError("the offline command is missing from the patched dispatcher")
-        if not all(re.search(rf'\b{name}\s*\(', module) for name in ("static_error", "apply_ap", "persist")):
-            raise ValueError("the patched helper is missing native configuration or persistence checks")
+        if not re.search(r'\bto_ap\s*\([^;]+,\s*true\s*\)', switch):
+            raise ValueError("offline provisioning does not call the native AP switch")
 
 
 def main():

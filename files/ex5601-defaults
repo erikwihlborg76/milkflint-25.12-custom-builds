@@ -23,12 +23,22 @@ log() {
 	printf 'ex5601-role: %s\n' "$*" >&2
 }
 
-set_lan_address() {
+stage_lan_address() {
 	uci -q delete network.lan.ipaddr || :
 	uci -q delete network.lan.netmask || :
 	uci set network.lan.proto=static &&
-	uci add_list "network.lan.ipaddr=$1/$PREFIX" &&
-	uci commit network
+	uci add_list "network.lan.ipaddr=$1/$PREFIX"
+}
+
+stage_router() {
+	# Recover the router's IPv6 defaults if a previous attempt suppressed them.
+	if dhcp_off; then
+		uci set dhcp.lan.ra=server && uci set dhcp.lan.dhcpv6=server || return 1
+	fi
+	stage_lan_address "$ROUTER_IP" &&
+	uci set dhcp.lan.ignore=0 &&
+	uci set "dhcp.lan.start=$DHCP_START" &&
+	uci set "dhcp.lan.limit=$DHCP_LIMIT"
 }
 
 bridge_ports() {
@@ -67,7 +77,8 @@ fail_ap() {
 		/etc/init.d/dnsmasq disable || log 'Could not disable dnsmasq startup'
 		/etc/init.d/odhcpd disable || log 'Could not disable odhcpd startup'
 	fi
-	if set_lan_address "$AP_IP" && [ "$(uci -q get network.lan.ipaddr)" = "$AP_IP/$PREFIX" ]; then
+	if stage_lan_address "$AP_IP" && uci commit network &&
+	   [ "$(uci -q get network.lan.ipaddr)" = "$AP_IP/$PREFIX" ]; then
 		log "Recovery management address: $AP_IP/$PREFIX"
 	else
 		log "Could not save the recovery management address $AP_IP/$PREFIX"
@@ -85,14 +96,10 @@ fi
 
 case "$role" in
 	router)
-		if set_lan_address "$ROUTER_IP" &&
+		if stage_router && uci commit network && uci commit dhcp &&
 		   uci set milkflint.mode=mode &&
 		   uci set milkflint.mode.mode=router &&
 		   uci commit milkflint &&
-		   uci set dhcp.lan.ignore=0 &&
-		   uci set "dhcp.lan.start=$DHCP_START" &&
-		   uci set "dhcp.lan.limit=$DHCP_LIMIT" &&
-		   uci commit dhcp &&
 		   [ "$(uci -q get milkflint.mode.mode)" = router ] &&
 		   [ "$(uci -q get network.lan.ipaddr)" = "$ROUTER_IP/$PREFIX" ] &&
 		   [ "$(uci -q get network.wan.device)" = wan ] &&
@@ -108,15 +115,24 @@ case "$role" in
 		;;
 	ap)
 		[ -x "$MODE_SWITCH" ] || fail_ap 'MilkFlint mode-switch helper is unavailable'
+		# The native UCI cursor sees staged changes in /tmp/.uci. Leave them
+		# uncommitted so DHCP is enabled only in the saved router snapshot.
+		if [ -z "$(uci -q get milkflint_router.mode.port)" ]; then
+			stage_router || fail_ap 'could not stage the router defaults'
+		fi
 		log "Applying offline AP defaults at $AP_IP/$PREFIX. Gateway $GATEWAY, DNS $DNS."
-		reply=$("$MODE_SWITCH" provision-ap "$AP_IP" "$NETMASK" "$GATEWAY" "$DNS" \
-			"$ROUTER_IP" "$DHCP_START" "$DHCP_LIMIT" 2>&1) || fail_ap "${reply:-mode-switch exited with an error}"
+		reply=$("$MODE_SWITCH" provision-ap "$AP_IP" "$NETMASK" "$GATEWAY" "$DNS" 2>&1) ||
+			fail_ap "${reply:-mode-switch exited with an error}"
 		if [ "$(uci -q get milkflint.mode.mode)" = ap ] &&
 		   [ "$(uci -q get network.lan.ipaddr)" = "$AP_IP" ] &&
 		   [ "$(uci -q get network.lan.netmask)" = "$NETMASK" ] &&
 		   [ "$(uci -q get network.lan.gateway)" = "$GATEWAY" ] &&
 		   [ "$(uci -q get network.lan.dns)" = "$DNS" ] &&
-		   [ "$(bridge_ports)" = 'lan1 lan2 lan3 lan4 wan' ] && dhcp_off; then
+		   [ "$(bridge_ports)" = 'lan1 lan2 lan3 lan4 wan' ] && dhcp_off &&
+		   [ "$(uci -q get milkflint_router.network_lan.ipaddr)" = "$ROUTER_IP/$PREFIX" ] &&
+		   [ "$(uci -q get milkflint_router.dhcp_lan.ignore)" = 0 ] &&
+		   [ "$(uci -q get milkflint_router.dhcp_lan.start)" = "$DHCP_START" ] &&
+		   [ "$(uci -q get milkflint_router.dhcp_lan.limit)" = "$DHCP_LIMIT" ]; then
 			log 'AP provisioning validated. LAN DHCP and IPv6 advertisements are disabled.'
 		else
 			fail_ap 'persisted AP mode, addressing, bridge or DHCP did not match the requested defaults'

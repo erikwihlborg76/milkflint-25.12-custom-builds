@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = "zyxel,ex5601-t0-ubootmod"
 PORTS = ["lan1", "lan2", "lan3", "lan4"]
-AP_ARGS = ["provision-ap", "10.0.0.9", "255.255.255.0", "10.0.0.1", "10.0.0.1", "10.0.0.1", "100", "150"]
+AP_ARGS = ["provision-ap", "10.0.0.9", "255.255.255.0", "10.0.0.1", "10.0.0.1"]
 
 
 def run_uci(state, args):
@@ -62,18 +62,22 @@ def run_helper(state, args):
     # unit tests independently exercise the real native transformation.
     assert args == AP_ARGS, args
     config = state["config"]
+    delta = state["delta"]
     if "helper" in state["failures"]:
         print("injected helper failure", file=sys.stderr)
         return 1
     if "milkflint_router" not in config:
-        router = copy.deepcopy(config["network"]["lan"])
-        router.update(ipaddr=["10.0.0.1/24"])
-        leases = copy.deepcopy(config["dhcp"]["lan"])
-        leases.update(start="100", limit="150", ignore="0", ra="server", dhcpv6="server")
-        config["milkflint_router"] = {"network_lan": router, "dhcp_lan": leases}
+        router = copy.deepcopy(delta["network"]["lan"])
+        leases = copy.deepcopy(delta["dhcp"]["lan"])
+        assert router["ipaddr"] == ["10.0.0.1/24"]
+        assert (leases["ignore"], leases["start"], leases["limit"]) == ("0", "100", "150")
+        config["milkflint_router"] = {"mode": {"port": "wan"}, "network_lan": router, "dhcp_lan": leases}
     if "interrupted" in state["failures"]:
         state["delta"]["network"] = {"lan": {"ipaddr": "192.0.2.1"}}
         return 1
+    for package in ("network", "dhcp"):
+        if package in delta:
+            config[package] = delta.pop(package)
     config["network"]["lan"].update(proto="static", ipaddr="10.0.0.9", netmask="255.255.255.0",
                                    gateway="10.0.0.1", dns=["10.0.0.1"])
     config["network"]["bridge"]["ports"] = PORTS + ["wan"]
@@ -195,7 +199,8 @@ class RoleDefaultsTests(unittest.TestCase):
                 self.assertEqual(config["network"]["wan"]["proto"], "none")
                 self.assertEqual(config["network"]["wan6"]["proto"], "none")
                 self.assertEqual(config["dhcp"]["lan"]["ignore"], "1")
-                self.assertNotIn(["uci", "set", "dhcp.lan.ignore=0"], fixture.state["calls"])
+                self.assertNotIn(["uci", "commit", "dhcp"], fixture.state["calls"])
+                self.assertEqual(config["milkflint_router"]["network_lan"]["ipaddr"], ["10.0.0.1/24"])
                 self.assertEqual([call for call in fixture.state["calls"] if call[0] == "mode-switch"],
                                  [["mode-switch", *AP_ARGS]])
 
@@ -231,9 +236,9 @@ class RoleDefaultsTests(unittest.TestCase):
         self.assertEqual(self.fixture.state["calls"], [])
 
     def test_ap_failure_suppresses_lan_dhcp_and_preserves_local_access(self):
-        for scenario in ("missing", "helper", "incorrect-result"):
+        for scenario in ("missing", "helper", "incorrect-result", "set dhcp.lan.start=100"):
             with self.subTest(scenario=scenario):
-                fixture = BootFixture(self.fixture.path / scenario)
+                fixture = BootFixture(self.fixture.path / scenario.replace(" ", "-"))
                 fixture.role("ap")
                 if scenario == "missing":
                     (fixture.path / "usr/libexec/milkflint/mode-switch").unlink()

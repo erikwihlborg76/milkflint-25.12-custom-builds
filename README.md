@@ -41,7 +41,7 @@ flowchart TD
     J --> K
 ```
 
-Role provisioning runs before netifd and the DHCP services start. The AP helper uses MilkFlint's native configuration logic and saves `10.0.0.1/24` as the router address for a later mode change. The AP comes up at `10.0.0.9/24` with no Ethernet cable, upstream DHCP server or reachable gateway. Recovery boot retains OpenWrt's recovery defaults.
+Role provisioning runs before netifd and the DHCP services start. The first-boot script stages the router defaults in UCI, then calls the same MilkFlint AP configuration function used by **Operating mode**. The helper commits the router snapshot before applying AP settings. The AP comes up at `10.0.0.9/24` with no Ethernet cable, upstream DHCP server or reachable gateway. Recovery boot retains OpenWrt's recovery defaults.
 
 ## Installation and offline access
 
