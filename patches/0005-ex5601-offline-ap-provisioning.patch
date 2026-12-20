@@ -1,0 +1,599 @@
+diff --git a/milkflint/rust/crates/milkflint-network/src/mode/switch.rs b/milkflint/rust/crates/milkflint-network/src/mode/switch.rs
+--- a/milkflint/rust/crates/milkflint-network/src/mode/switch.rs
++++ b/milkflint/rust/crates/milkflint-network/src/mode/switch.rs
+@@ -31,6 +31,9 @@
+ };
+ use super::service::{Env, addressing};
+
++#[path = "provision.rs"]
++mod provision;
++
+ /// What a router needs that OpenWrt's access point recipe turns off.
+ const ROUTER_SERVICES: [&str; 3] = ["firewall", "dnsmasq", "odhcpd"];
+
+@@ -47,6 +50,11 @@
+     else {
+         return 1;
+     };
++    if let Some((command, parameters)) = args.split_first()
++        && command == "provision-ap"
++    {
++        return rt.block_on(provision::run(parameters));
++    }
+     rt.block_on(async {
+         let bus = Bus::start(Vec::new());
+         let code = run(&Env::system(), &bus).await;
+@@ -531,12 +539,12 @@
+     let _ = c.set("milkflint", "mode", "mode", m);
+ }
+
+-async fn commit<R: Runner>(env: &Env<R>, c: &mut Cursor) {
++async fn commit<R: Runner>(env: &Env<R>, c: &mut Cursor) -> io::Result<()> {
+     let existing: Vec<&str> = CONFIGS
+         .into_iter()
+         .filter(|cfg| env.root.exists(format!("/etc/config/{cfg}")))
+         .collect();
+-    drop(c.commit(&existing, env.runner.as_ref()).await);
++    c.commit(&existing, env.runner.as_ref()).await
+ }
+
+ /// A request's value as the text ucode's `set` writes (a string as it is).
+@@ -568,35 +576,8 @@
+     if lan.filtered && lan.vlan.is_none() {
+         return Some("the LAN isn't on one of its bridge's VLANs, so the WAN port can't join it");
+     }
+-    let brsec = lan.brsec;
+-    let kept = keep_router_mode(&mut c, &brsec, lan.vlan.as_deref(), &port);
+-
+-    // access point mode
+-    join_bridge(
+-        &mut c,
+-        &brsec,
+-        lan.vlan.as_deref(),
+-        &port,
+-        kept.ports.clone(),
+-    );
+-    for o in LAN_ADDRESSING {
+-        let _ = c.delete("network", "lan", Some(o));
+-    }
+-    lan_for_ap(&mut c, req);
+-    for s in ["wan", "wan6"] {
+-        if c.section_type("network", s).is_none() {
+-            continue;
+-        }
+-        let _ = c.delete("network", s, Some("device"));
+-        let _ = c.set("network", s, "proto", "none");
+-        let _ = c.set("network", s, "auto", "0");
+-    }
+-    if c.section_type("dhcp", "lan").is_some() {
+-        let _ = c.set("dhcp", "lan", "ignore", "1");
+-        let _ = c.set("dhcp", "lan", "dhcpv6", "disabled");
+-        let _ = c.set("dhcp", "lan", "ra", "disabled");
+-        let _ = c.set("dhcp", "lan", "ndp", "disabled");
+-    }
++    let kept = keep_router_mode(&mut c, &lan.brsec, lan.vlan.as_deref(), &port);
++    apply_ap(&mut c, req, &port, &lan, &kept);
+     if let Some(fw) = &fw {
+         let on = req.get("bridge_offload").is_some_and(truthy);
+         let _ = c.set(
+@@ -606,18 +587,44 @@
+             if on { "1" } else { "0" },
+         );
+     }
++    for w in &kept.wifi {
++        let _ = c.set("wireless", w, "disabled", "1");
++    }
++    commit(env, &mut c)
++        .await
++        .err()
++        .map(|_| "could not commit AP configuration")
++}
++
++/// Stage the native AP network changes. Only the interactive switch changes
++/// wireless enable flags or bridge offloading.
++fn apply_ap(c: &mut Cursor, req: &Value, port: &str, lan: &LanBridge, kept: &Kept) {
++    join_bridge(c, &lan.brsec, lan.vlan.as_deref(), port, kept.ports.clone());
++    for o in LAN_ADDRESSING {
++        let _ = c.delete("network", "lan", Some(o));
++    }
++    lan_for_ap(c, req);
++    for s in ["wan", "wan6"] {
++        if c.section_type("network", s).is_none() {
++            continue;
++        }
++        let _ = c.delete("network", s, Some("device"));
++        let _ = c.set("network", s, "proto", "none");
++        let _ = c.set("network", s, "auto", "0");
++    }
++    if c.section_type("dhcp", "lan").is_some() {
++        let _ = c.set("dhcp", "lan", "ignore", "1");
++        let _ = c.set("dhcp", "lan", "dhcpv6", "disabled");
++        let _ = c.set("dhcp", "lan", "ra", "disabled");
++        let _ = c.set("dhcp", "lan", "ndp", "disabled");
++    }
+     for q in &kept.queues {
+         let _ = c.set("sqm", q, "enabled", "0");
+     }
+     if kept.upnp.is_some() {
+         let _ = c.set("upnpd", "config", "enabled", "0");
+     }
+-    for w in &kept.wifi {
+-        let _ = c.set("wireless", w, "disabled", "1");
+-    }
+-    set_mode(&mut c, "ap");
+-    commit(env, &mut c).await;
+-    None
++    set_mode(c, "ap");
+ }
+
+ /// Access point mode's bridge: the WAN port is one more of the LAN
+@@ -861,7 +868,7 @@
+     ] {
+         let _ = c.delete(SAVED, s, None);
+     }
+-    commit(env, &mut c).await;
++    drop(commit(env, &mut c).await);
+ }
+
+ #[cfg(test)]
+diff --git a/milkflint/rust/crates/milkflint-network/src/mode/provision.rs b/milkflint/rust/crates/milkflint-network/src/mode/provision.rs
+new file mode 100644
+--- /dev/null
++++ b/milkflint/rust/crates/milkflint-network/src/mode/provision.rs
+@@ -0,0 +1,456 @@
++//! One-time AP provisioning before network services start.
++
++use milkflint_sys::uci::{Package, UciValue};
++use std::net::Ipv4Addr;
++
++use super::{
++    Cursor, Env, Kept, LanBridge, Runner, SAVED, apply_ap, as_list, blocking_networks, io,
++    keep_router_mode, lan_bridge, model, set_list,
++};
++use serde_json::{Value, json};
++
++struct Defaults {
++    request: Value,
++    router_address: String,
++    dhcp_start: String,
++    dhcp_limit: String,
++}
++
++impl Defaults {
++    fn parse(args: &[&str]) -> io::Result<Self> {
++        let [ip, netmask, gateway, dns, router, start, limit] = args else {
++            return Err(io::Error::other(
++                "usage: mode-switch provision-ap IP NETMASK GATEWAY DNS ROUTER_IP DHCP_START DHCP_LIMIT",
++            ));
++        };
++        let request = json!({
++            "mode": "ap", "proto": "static", "ipaddr": ip, "netmask": netmask,
++            "gateway": gateway, "dns": [dns],
++        });
++        if let Some(error) = model::static_error(&request) {
++            return Err(io::Error::other(error));
++        }
++        let prefix = model::prefix_of(&request["netmask"])
++            .ok_or_else(|| io::Error::other("invalid netmask"))?;
++        let router_ip = router
++            .parse::<Ipv4Addr>()
++            .map_err(|_| io::Error::other("invalid router IP"))?;
++        let start = start
++            .parse::<u32>()
++            .map_err(|_| io::Error::other("invalid DHCP start"))?;
++        let limit = limit
++            .parse::<u32>()
++            .map_err(|_| io::Error::other("invalid DHCP limit"))?;
++        let size = 1_u32 << 32_u32.saturating_sub(prefix);
++        let router_host = u32::from(router_ip) & size.saturating_sub(1);
++        let end = start.saturating_add(limit);
++        if start == 0
++            || limit == 0
++            || end >= size
++            || router_host == 0
++            || router_host == size.saturating_sub(1)
++            || (start..end).contains(&router_host)
++        {
++            return Err(io::Error::other("invalid router address or DHCP range"));
++        }
++        Ok(Self {
++            request,
++            router_address: format!("{router_ip}/{prefix}"),
++            dhcp_start: start.to_string(),
++            dhcp_limit: limit.to_string(),
++        })
++    }
++}
++
++// Re-read the files themselves: a second ordinary cursor would also see saved
++// deltas in /tmp/.uci and could mistake an uncommitted change for success.
++async fn persist<R: Runner>(env: &Env<R>, c: &mut Cursor, names: &[&str]) -> io::Result<()> {
++    let expected: Vec<_> = names
++        .iter()
++        .filter_map(|name| c.package(name).cloned())
++        .collect();
++    let existing: Vec<_> = expected
++        .iter()
++        .map(|package| package.name.as_str())
++        .collect();
++    c.commit(&existing, env.runner.as_ref())
++        .await
++        .map_err(|_| io::Error::other(format!("UCI commit failed for {}", names.join(", "))))?;
++    for package in expected {
++        let path = format!("/etc/config/{}", package.name);
++        let text = env
++            .root
++            .read(&path)?
++            .ok_or_else(|| io::Error::other(format!("missing {path}")))?;
++        if Package::parse(&package.name, &text).ok().as_ref() != Some(&package) {
++            return Err(io::Error::other(format!(
++                "persistent UCI validation failed for {}",
++                package.name
++            )));
++        }
++    }
++    Ok(())
++}
++
++fn saved_router(c: &mut Cursor, defaults: &Defaults) -> io::Result<Kept> {
++    let saved = c
++        .package(SAVED)
++        .ok_or_else(|| io::Error::other("missing router snapshot"))?;
++    let mode = saved
++        .section("mode")
++        .ok_or_else(|| io::Error::other("incomplete router snapshot"))?;
++    let ports = as_list(mode.get("ports"));
++    if ports.is_empty()
++        || mode
++            .get_str("port")
++            .is_none_or(|port| ports.iter().any(|p| p == port))
++        || as_list(saved.get("network_lan", "ipaddr")) != [defaults.router_address.clone()]
++        || saved.section("network_wan").is_none()
++        || saved.section("network_wan6").is_none()
++        || saved.get_str("dhcp_lan", "ignore") != Some("0")
++        || saved.get_str("dhcp_lan", "start") != Some(defaults.dhcp_start.as_str())
++        || saved.get_str("dhcp_lan", "limit") != Some(defaults.dhcp_limit.as_str())
++    {
++        return Err(io::Error::other(
++            "router snapshot is incomplete or differs from the requested defaults",
++        ));
++    }
++    Ok(Kept {
++        ports,
++        queues: as_list(mode.get("sqm")),
++        upnp: mode.get("upnpd").cloned(),
++        wifi: Vec::new(),
++    })
++}
++
++fn snapshot_router(
++    c: &mut Cursor,
++    defaults: &Defaults,
++    port: &str,
++    lan: &LanBridge,
++) -> io::Result<()> {
++    let ports = as_list(c.get("network", &lan.brsec, "ports").as_ref());
++    if ports.iter().any(|p| p == port)
++        || c.get("milkflint", "mode", "mode")
++            .as_ref()
++            .and_then(UciValue::as_str)
++            == Some("ap")
++    {
++        return Err(io::Error::other("AP state has no router snapshot"));
++    }
++    drop(keep_router_mode(c, &lan.brsec, None, port));
++    let _ = c.delete(SAVED, "network_lan", Some("netmask"));
++    let _ = c.set_list(
++        SAVED,
++        "network_lan",
++        "ipaddr",
++        &[defaults.router_address.clone()],
++    );
++    for (key, value) in [
++        ("ignore", "0"),
++        ("start", defaults.dhcp_start.as_str()),
++        ("limit", defaults.dhcp_limit.as_str()),
++    ] {
++        let _ = c.set(SAVED, "dhcp_lan", key, value);
++    }
++    // A retry after shell recovery may start from DHCP/RA suppression.
++    if c.get(SAVED, "dhcp_lan", "ra")
++        .as_ref()
++        .and_then(UciValue::as_str)
++        == Some("disabled")
++    {
++        let _ = c.set(SAVED, "dhcp_lan", "ra", "server");
++        let _ = c.set(SAVED, "dhcp_lan", "dhcpv6", "server");
++    }
++    let queues: Vec<_> = c
++        .of_type("sqm", "queue")
++        .into_iter()
++        .filter(|queue| queue.get_str("enabled") == Some("1"))
++        .map(|queue| queue.name)
++        .collect();
++    set_list(c, SAVED, "mode", "sqm", &queues);
++    set_list(c, SAVED, "mode", "wifi", &[]);
++    saved_router(c, defaults).map(drop)
++}
++
++fn validate_ap(c: &mut Cursor, request: &Value, port: &str, lan: &LanBridge) -> io::Result<()> {
++    let configured = |c: &mut Cursor, cfg, sec, key, expected: &str| {
++        c.get(cfg, sec, key).as_ref().and_then(UciValue::as_str) == Some(expected)
++    };
++    if !configured(c, "milkflint", "mode", "mode", "ap")
++        || !configured(c, "network", "lan", "proto", "static")
++        || !["ipaddr", "netmask", "gateway"].iter().all(|&key| {
++            request[key]
++                .as_str()
++                .is_some_and(|value| configured(c, "network", "lan", key, value))
++        })
++        || as_list(c.get("network", "lan", "dns").as_ref())
++            .first()
++            .map(String::as_str)
++            != request["dns"]
++                .as_array()
++                .and_then(|servers| servers.first())
++                .and_then(Value::as_str)
++        || as_list(c.get("network", &lan.brsec, "ports").as_ref())
++            .iter()
++            .filter(|p| p.as_str() == port)
++            .count()
++            != 1
++        || !["wan", "wan6"].iter().all(|&section| {
++            configured(c, "network", section, "proto", "none")
++                && configured(c, "network", section, "auto", "0")
++                && c.get("network", section, "device").is_none()
++        })
++        || !configured(c, "dhcp", "lan", "ignore", "1")
++        || !["ra", "dhcpv6", "ndp"]
++            .iter()
++            .all(|&key| configured(c, "dhcp", "lan", key, "disabled"))
++        || c.of_type("sqm", "queue")
++            .iter()
++            .any(|q| q.get_str("enabled") == Some("1"))
++        || configured(c, "upnpd", "config", "enabled", "1")
++    {
++        return Err(io::Error::other(
++            "native AP transformation did not produce the requested configuration",
++        ));
++    }
++    Ok(())
++}
++
++async fn provision<R: Runner>(env: &Env<R>, defaults: &Defaults) -> io::Result<()> {
++    let path = env.root.path(format!("/etc/config/{SAVED}"));
++    if !path.exists() {
++        env.root
++            .write_atomic(format!("/etc/config/{SAVED}"), b"", 0o600)?;
++    }
++    let mut c = Cursor::new(env.root.clone());
++    let (Some(port), Some(lan)) = (env.wan_port(&mut c), lan_bridge(&mut c)) else {
++        return Err(io::Error::other("missing WAN port or LAN bridge"));
++    };
++    if lan.filtered || !blocking_networks(&mut c).is_empty() {
++        return Err(io::Error::other(
++            "first-boot provisioning requires the default untagged LAN",
++        ));
++    }
++
++    if c.section_type(SAVED, "mode").is_none() {
++        snapshot_router(&mut c, defaults, &port, &lan)?;
++        persist(env, &mut c, &[SAVED]).await?;
++        std::fs::File::open(&path)?.sync_all()?;
++        if let Some(parent) = path.parent() {
++            std::fs::File::open(parent)?.sync_all()?;
++        }
++    }
++
++    let kept = saved_router(&mut c, defaults)?;
++    apply_ap(&mut c, &defaults.request, &port, &lan, &kept);
++    validate_ap(&mut c, &defaults.request, &port, &lan)?;
++    persist(
++        env,
++        &mut c,
++        &["network", "dhcp", "sqm", "upnpd", "milkflint"],
++    )
++    .await
++}
++
++pub(super) async fn run(args: &[std::ffi::OsString]) -> u8 {
++    let result = async {
++        let args = args
++            .iter()
++            .map(|arg| {
++                arg.to_str()
++                    .ok_or_else(|| io::Error::other("invalid provision-ap argument"))
++            })
++            .collect::<io::Result<Vec<_>>>()?;
++        let defaults = Defaults::parse(&args)?;
++        provision(&Env::system(), &defaults).await
++    }
++    .await;
++    if let Err(error) = result {
++        use std::io::Write as _;
++        drop(writeln!(
++            std::io::stderr(),
++            "offline AP provisioning: {error}"
++        ));
++        1
++    } else {
++        0
++    }
++}
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, reason = "isolated provisioning fixtures")]
++mod tests {
++    use std::sync::Arc;
++
++    use milkflint_sys::{FakeClock, FakeRunner, Output, Root};
++
++    use super::*;
++
++    fn fixture(runner: FakeRunner) -> (tempfile::TempDir, Env<FakeRunner>, Defaults) {
++        let dir = tempfile::tempdir().unwrap();
++        let root = Root::at(dir.path());
++        std::fs::create_dir_all(root.path("/etc/config")).unwrap();
++        for (name, config) in [
++            (
++                "network",
++                "config device 'bridge'\n option name 'br-lan'\n option type 'bridge'\n list ports 'lan1'\n list ports 'lan2'\n list ports 'lan3'\n list ports 'lan4'\n\
++             config interface 'lan'\n option device 'br-lan'\n option proto 'static'\n list ipaddr '192.168.1.1/24'\n option ip6assign '60'\n\
++             config interface 'wan'\n option device 'wan'\n option proto 'dhcp'\n\
++             config interface 'wan6'\n option device 'wan'\n option proto 'dhcpv6'\n",
++            ),
++            (
++                "dhcp",
++                "config dhcp 'lan'\n option interface 'lan'\n option ra 'server'\n option dhcpv6 'server'\n",
++            ),
++            (
++                "sqm",
++                "config queue 'first'\n option interface 'wan'\n option enabled '1'\n\
++             config queue 'second'\n option interface 'lan1'\n option enabled '1'\n",
++            ),
++            ("upnpd", "config upnpd 'config'\n option enabled '1'\n"),
++            (
++                "wireless",
++                "config wifi-iface 'guest'\n option network 'guest'\n option disabled '0'\n",
++            ),
++            (
++                "firewall",
++                "config defaults 'main'\n option flow_offloading_bridge '1'\n",
++            ),
++            ("milkflint", ""),
++            (SAVED, ""),
++        ] {
++            std::fs::write(root.path(format!("/etc/config/{name}")), config).unwrap();
++        }
++        let env = Env {
++            root,
++            runner: Arc::new(runner),
++            clock: Arc::new(FakeClock::new(0)),
++        };
++        let defaults = Defaults::parse(&[
++            "10.0.0.9",
++            "255.255.255.0",
++            "10.0.0.1",
++            "10.0.0.1",
++            "10.0.0.1",
++            "100",
++            "150",
++        ])
++        .unwrap();
++        (dir, env, defaults)
++    }
++
++    #[test]
++    fn offline_transformation_can_retry_and_restore_router_defaults() {
++        let (_dir, env, defaults) = fixture(FakeRunner::new());
++        let mut c = Cursor::new(env.root);
++        let lan = lan_bridge(&mut c).unwrap();
++        snapshot_router(&mut c, &defaults, "wan", &lan).unwrap();
++        let snapshot = c.package(SAVED).unwrap().clone();
++        for _ in 0..2 {
++            let kept = saved_router(&mut c, &defaults).unwrap();
++            apply_ap(&mut c, &defaults.request, "wan", &lan, &kept);
++            validate_ap(&mut c, &defaults.request, "wan", &lan).unwrap();
++            assert_eq!(c.package(SAVED), Some(&snapshot));
++        }
++        assert_eq!(
++            as_list(c.get("network", "bridge", "ports").as_ref()),
++            ["lan1", "lan2", "lan3", "lan4", "wan"]
++        );
++        assert_eq!(
++            c.get("wireless", "guest", "disabled")
++                .as_ref()
++                .and_then(UciValue::as_str),
++            Some("0")
++        );
++        assert_eq!(
++            c.get("firewall", "main", "flow_offloading_bridge")
++                .as_ref()
++                .and_then(UciValue::as_str),
++            Some("1")
++        );
++        assert!(super::super::put_back_section(
++            &mut c,
++            "network_lan",
++            "network",
++            "lan"
++        ));
++        assert!(super::super::put_back_section(
++            &mut c,
++            "network_wan",
++            "network",
++            "wan"
++        ));
++        assert!(super::super::put_back_section(
++            &mut c, "dhcp_lan", "dhcp", "lan"
++        ));
++        super::super::put_back_bridge(&mut c, Some(&UciValue::Single("wan".to_owned())));
++        assert_eq!(
++            as_list(c.get("network", "bridge", "ports").as_ref()),
++            ["lan1", "lan2", "lan3", "lan4"]
++        );
++        assert_eq!(
++            as_list(c.get("network", "lan", "ipaddr").as_ref()),
++            ["10.0.0.1/24"]
++        );
++        for (key, value) in [
++            ("ignore", "0"),
++            ("start", "100"),
++            ("limit", "150"),
++            ("ra", "server"),
++        ] {
++            assert_eq!(
++                c.get("dhcp", "lan", key)
++                    .as_ref()
++                    .and_then(UciValue::as_str),
++                Some(value)
++            );
++        }
++    }
++
++    #[tokio::test]
++    async fn offline_provision_rejects_failed_and_unpersisted_snapshots() {
++        for (output, error) in [
++            (Output::failed(1, "commit failed"), "UCI commit failed"),
++            (Output::ok(""), "persistent UCI validation failed"),
++        ] {
++            let (_dir, env, defaults) =
++                fixture(FakeRunner::new().answer("/sbin/uci batch", output));
++            assert!(
++                provision(&env, &defaults)
++                    .await
++                    .unwrap_err()
++                    .to_string()
++                    .contains(error)
++            );
++            assert_eq!(
++                env.runner.seen().len(),
++                1,
++                "snapshot writes precede live changes"
++            );
++            let mut c = Cursor::new(env.root);
++            assert_eq!(
++                as_list(c.get("network", "lan", "ipaddr").as_ref()),
++                ["192.168.1.1/24"]
++            );
++        }
++    }
++
++    #[test]
++    fn offline_static_arguments_reject_a_wrong_gateway_or_pool() {
++        for (gateway, start) in [("192.168.1.1", "100"), ("10.0.0.1", "200")] {
++            assert!(
++                Defaults::parse(&[
++                    "10.0.0.9",
++                    "255.255.255.0",
++                    gateway,
++                    gateway,
++                    "10.0.0.1",
++                    start,
++                    "150"
++                ])
++                .is_err()
++            );
++        }
++    }
++}

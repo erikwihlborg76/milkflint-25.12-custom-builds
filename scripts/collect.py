@@ -128,15 +128,18 @@ def check_role(source, root, role):
         require((root / path).read_bytes() == (overlay / path).read_bytes(),
                 f"Wrong firmware contents for {path}")
     require((root / "etc/ex5601-role").read_text().strip() == role, "Wrong firmware role")
-    init = root / "etc/init.d/ex5601-ap"
-    link = root / "etc/rc.d/S94ex5601-ap"
-    if role == "ap":
-        require(init.stat().st_mode & 0o111 and init.read_bytes() == (overlay / "etc/init.d/ex5601-ap").read_bytes(),
-                "Wrong AP provisioning script")
-        require(link.is_symlink() and link.readlink() == Path("../init.d/ex5601-ap"),
-                "AP provisioning service is not enabled")
-    else:
-        require(not init.exists() and not link.is_symlink(), "Router image has AP provisioning enabled")
+    defaults = root / "etc/uci-defaults/98-ex5601-role"
+    require(defaults.is_file() and (defaults.stat().st_mode & 0o777) == 0o755,
+            "Role defaults script must have permissions 0755")
+    helper = root / "usr/libexec/milkflint/mode-switch"
+    target = root / "usr/sbin/milkflintd"
+    require(helper.is_symlink() and helper.readlink() == Path("/usr/sbin/milkflintd"),
+            "MilkFlint mode-switch must link to the firmware's milkflintd binary")
+    require(target.is_file() and not target.is_symlink() and target.stat().st_mode & 0o111,
+            "MilkFlint mode-switch target is missing or not executable")
+    for path in ("etc/init.d/ex5601-ap", "etc/rc.d/S94ex5601-ap", "etc/ex5601-ap.pending"):
+        legacy = root / path
+        require(not legacy.exists() and not legacy.is_symlink(), f"Obsolete AP provisioning entry {path}")
 
 
 def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name, role):
@@ -145,9 +148,7 @@ def check_rootfs(source, squashfs, scratch, reports, expected, manifest_name, ro
     root = scratch / "root"
     # Check defaults and installed components in the actual firmware filesystem.
     run("unsquashfs", "-no-progress", "-processors", "1", "-d", root, squashfs,
-        "etc/apk/repositories.d", "etc/apk/keys", "lib/apk/db/installed",
-        "sbin/sysupgrade", "etc/ex5601-role", "etc/uci-defaults/98-ex5601-role",
-        "etc/init.d", "etc/rc.d")
+        "etc", "lib/apk/db/installed", "sbin/sysupgrade", "usr/libexec/milkflint/mode-switch", "usr/sbin/milkflintd")
     check_role(source, root, role)
     installed = {}
     for stanza in (root / "lib/apk/db/installed").read_text().strip().split("\n\n"):
@@ -190,8 +191,11 @@ def collect(source, root):
     reports = root / "reports"
     final = settings((source / ".config").read_text().splitlines())
     role = (reports / "role.txt").read_text().strip()
+    version = (reports / "upstream-version.txt").read_text().strip()
     require(role in ("router", "ap") and final.get("CONFIG_EXTRA_IMAGE_NAME") == f'"{role}"',
             "Build role and image configuration disagree")
+    require(version and final.get("CONFIG_VERSION_NUMBER") == f'"{version}"',
+            "Reported MilkFlint version and image configuration disagree")
     image = only(target.glob(f"*{UPGRADE}"), "EX5601 sysupgrade FIT")
     require(image.name.endswith(f"-{role}-mediatek-filogic{UPGRADE}"), "Image name omits the firmware role")
     require(list(target.glob("*sysupgrade*")) == [image], "Unexpected sysupgrade image in build output")

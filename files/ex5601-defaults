@@ -1,31 +1,126 @@
 #!/bin/sh
-# OpenWrt runs this before ordinary networking and before removing the sysupgrade backup.
+# OpenWrt applies these defaults at START=10, after restoring any sysupgrade backup.
 [ -r /rom/etc/ex5601-role ] || exit 0
 [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'zyxel,ex5601-t0-ubootmod' ] || exit 0
 
-pending=/etc/ex5601-ap.pending
+ROUTER_IP=10.0.0.1
+AP_IP=10.0.0.9
+PREFIX=24
+NETMASK=255.255.255.0
+GATEWAY=10.0.0.1
+DNS=10.0.0.1
+DHCP_START=100
+DHCP_LIMIT=150
+MODE_SWITCH=/usr/libexec/milkflint/mode-switch
+
+log() {
+	if [ -S /dev/log ] && logger -t ex5601-role "$*"; then
+		return 0
+	fi
+	if [ -w /dev/kmsg ] && printf '<6>ex5601-role: %s\n' "$*" > /dev/kmsg; then
+		return 0
+	fi
+	printf 'ex5601-role: %s\n' "$*" >&2
+}
+
+set_lan_address() {
+	uci -q delete network.lan.ipaddr || :
+	uci -q delete network.lan.netmask || :
+	uci set network.lan.proto=static &&
+	uci add_list "network.lan.ipaddr=$1/$PREFIX" &&
+	uci commit network
+}
+
+bridge_ports() {
+	index=0
+	while name=$(uci -q get "network.@device[$index].name"); do
+		if [ "$name" = br-lan ]; then
+			uci -q get "network.@device[$index].ports"
+			return
+		fi
+		index=$((index + 1))
+	done
+	return 1
+}
+
+dhcp_off() {
+	[ "$(uci -q get dhcp.lan.ignore)" = 1 ] &&
+	[ "$(uci -q get dhcp.lan.ra)" = disabled ] &&
+	[ "$(uci -q get dhcp.lan.dhcpv6)" = disabled ] &&
+	[ "$(uci -q get dhcp.lan.ndp)" = disabled ]
+}
+
+fail_ap() {
+	log "AP provisioning failed: $*. The defaults script will retry on the next boot."
+	# A failed native batch can leave deltas for OpenWrt's final global commit.
+	for config in milkflint_router network dhcp sqm upnpd milkflint; do
+		uci -q revert "$config" || :
+	done
+	if uci set dhcp.lan.ignore=1 &&
+	   uci set dhcp.lan.ra=disabled &&
+	   uci set dhcp.lan.dhcpv6=disabled &&
+	   uci set dhcp.lan.ndp=disabled &&
+	   uci commit dhcp && dhcp_off; then
+		log 'LAN DHCP and IPv6 advertisements disabled for recovery'
+	else
+		log 'Could not save DHCP suppression. Disabling DHCP service startup.'
+		/etc/init.d/dnsmasq disable || log 'Could not disable dnsmasq startup'
+		/etc/init.d/odhcpd disable || log 'Could not disable odhcpd startup'
+	fi
+	if set_lan_address "$AP_IP" && [ "$(uci -q get network.lan.ipaddr)" = "$AP_IP/$PREFIX" ]; then
+		log "Recovery management address: $AP_IP/$PREFIX"
+	else
+		log "Could not save the recovery management address $AP_IP/$PREFIX"
+	fi
+	exit 1
+}
+
+role=$(cat /rom/etc/ex5601-role) || exit 1
+log "Firmware role detected: $role"
 if [ -f /sysupgrade.tgz ] || [ -f /tmp/sysupgrade.tar ]; then
-	rm -f "$pending" || exit 1
+	log 'Preserved settings detected. Keeping the current role and configuration.'
+	rm -f /etc/ex5601-ap.pending /etc/init.d/ex5601-ap /etc/rc.d/S94ex5601-ap || exit 1
 	exit 0
 fi
 
-role=$(cat /rom/etc/ex5601-role) || exit 1
 case "$role" in
-	router) address=10.0.0.1/24 ;;
-	ap) address=192.168.1.1/24 ;;
-	*) exit 1 ;;
+	router)
+		if set_lan_address "$ROUTER_IP" &&
+		   uci set milkflint.mode=mode &&
+		   uci set milkflint.mode.mode=router &&
+		   uci commit milkflint &&
+		   uci set dhcp.lan.ignore=0 &&
+		   uci set "dhcp.lan.start=$DHCP_START" &&
+		   uci set "dhcp.lan.limit=$DHCP_LIMIT" &&
+		   uci commit dhcp &&
+		   [ "$(uci -q get milkflint.mode.mode)" = router ] &&
+		   [ "$(uci -q get network.lan.ipaddr)" = "$ROUTER_IP/$PREFIX" ] &&
+		   [ "$(uci -q get network.wan.device)" = wan ] &&
+		   [ "$(bridge_ports)" = 'lan1 lan2 lan3 lan4' ] &&
+		   [ "$(uci -q get dhcp.lan.ignore)" = 0 ] &&
+		   [ "$(uci -q get dhcp.lan.start)" = "$DHCP_START" ] &&
+		   [ "$(uci -q get dhcp.lan.limit)" = "$DHCP_LIMIT" ]; then
+			log "Router configuration validated at $ROUTER_IP/$PREFIX"
+		else
+			log 'Router provisioning failed to apply or validate UCI defaults. Retrying next boot.'
+			exit 1
+		fi
+		;;
+	ap)
+		[ -x "$MODE_SWITCH" ] || fail_ap 'MilkFlint mode-switch helper is unavailable'
+		log "Applying offline AP defaults at $AP_IP/$PREFIX. Gateway $GATEWAY, DNS $DNS."
+		reply=$("$MODE_SWITCH" provision-ap "$AP_IP" "$NETMASK" "$GATEWAY" "$DNS" \
+			"$ROUTER_IP" "$DHCP_START" "$DHCP_LIMIT" 2>&1) || fail_ap "${reply:-mode-switch exited with an error}"
+		if [ "$(uci -q get milkflint.mode.mode)" = ap ] &&
+		   [ "$(uci -q get network.lan.ipaddr)" = "$AP_IP" ] &&
+		   [ "$(uci -q get network.lan.netmask)" = "$NETMASK" ] &&
+		   [ "$(uci -q get network.lan.gateway)" = "$GATEWAY" ] &&
+		   [ "$(uci -q get network.lan.dns)" = "$DNS" ] &&
+		   [ "$(bridge_ports)" = 'lan1 lan2 lan3 lan4 wan' ] && dhcp_off; then
+			log 'AP provisioning validated. LAN DHCP and IPv6 advertisements are disabled.'
+		else
+			fail_ap 'persisted AP mode, addressing, bridge or DHCP did not match the requested defaults'
+		fi
+		;;
+	*) log 'Invalid firmware role'; exit 1 ;;
 esac
-
-uci -q delete network.lan.ipaddr || :
-uci -q delete network.lan.netmask || :
-uci set network.lan.proto=static || exit 1
-uci add_list "network.lan.ipaddr=$address" || exit 1
-uci set dhcp.lan.ignore=0 || exit 1
-uci set dhcp.lan.start=100 || exit 1
-uci set dhcp.lan.limit=150 || exit 1
-uci commit network || exit 1
-uci commit dhcp || exit 1
-
-if [ "$role" = ap ]; then
-	touch "$pending" || exit 1
-fi

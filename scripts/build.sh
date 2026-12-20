@@ -23,7 +23,7 @@ die() {
 case "$role" in router|ap) ;; *) die "Expected router or ap for MILKFLINT_ROLE." ;; esac
 
 checkout() {
-    local ref=$1 sha tag
+    local ref=$1 sha tag version
     [[ ! -e $source_dir ]] || die "A source checkout already exists at $source_dir. Choose a fresh MILKFLINT_WORK_DIR."
     if [[ $ref == latest ]]; then
         tag=$(python3 "$repo/scripts/upstream-release.py")
@@ -37,8 +37,11 @@ checkout() {
     git -C "$source_dir" fetch --no-tags --depth=1 origin "$ref"
     sha=$(git -C "$source_dir" rev-parse --verify 'FETCH_HEAD^{commit}')
     git -C "$source_dir" -c advice.detachedHead=false checkout --detach "$sha"
+    version=$(sed -nE 's/^CONFIG_VERSION_NUMBER="([[:alnum:]][[:alnum:]._-]{0,63})"$/\1/p' "$source_dir/milkflint/diffconfig")
+    [[ $version =~ ^[[:alnum:]][[:alnum:]._-]{0,63}$ ]] || die "Could not read the MilkFlint version from milkflint/diffconfig."
     printf '%s\n' "$sha" > "$reports/upstream-commit.txt"
     printf '%s\n' "$ref" > "$reports/upstream-ref.txt"
+    printf '%s\n' "$version" > "$reports/upstream-version.txt"
     git -C "$repo" rev-parse --verify HEAD > "$reports/build-repo-commit.txt"
     git -C "$repo" status --porcelain --untracked-files=normal > "$reports/build-repo-status.txt"
     if [[ -s $reports/build-repo-status.txt ]]; then
@@ -65,14 +68,8 @@ PY
     (cd milkflint/rust && rustc -Vv && cargo -V)
 }
 
-prepare() {
+apply_patches() {
     local patch script
-    [[ ! -e feeds.conf ]] || die "Unexpected feeds.conf overrides feeds.conf.default."
-    ./scripts/feeds update -a
-    ./scripts/feeds install -a
-    cp feeds.conf.default "$reports/feeds.conf.default"
-    python3 "$repo/scripts/record-feeds.py" feeds.conf.default > "$reports/feed-revisions.tsv"
-
     : > "$reports/applied-patches.sha256"
     : > "$reports/patched-paths.txt"
     shopt -s nullglob
@@ -90,15 +87,24 @@ prepare() {
             sh -n "$script"
         fi
     done
+}
 
+validate_source() {
+    python3 "$repo/scripts/check-ap-interface.py" .
+    apply_patches
+    python3 "$repo/scripts/check-ap-interface.py" . --patched
+    sh -n "$repo/files/ex5601-defaults"
+}
+
+prepare() {
+    validate_source
+    [[ ! -e feeds.conf ]] || die "Unexpected feeds.conf overrides feeds.conf.default."
+    ./scripts/feeds update -a
+    ./scripts/feeds install -a
+    cp feeds.conf.default "$reports/feeds.conf.default"
+    python3 "$repo/scripts/record-feeds.py" feeds.conf.default > "$reports/feed-revisions.tsv"
     install -D -m 0755 "$repo/files/ex5601-defaults" files/etc/uci-defaults/98-ex5601-role
     printf '%s\n' "$role" > files/etc/ex5601-role
-    sh -n files/etc/uci-defaults/98-ex5601-role
-    if [[ $role == ap ]]; then
-        python3 "$repo/scripts/check-ap-interface.py" .
-        install -D -m 0755 "$repo/files/ex5601-ap" files/etc/init.d/ex5601-ap
-        sh -n files/etc/init.d/ex5601-ap
-    fi
 
     python3 "$repo/scripts/configure.py" merge . --role "$role"
     cp .config "$reports/config.requested"
@@ -156,6 +162,7 @@ esac
 cd "$source_dir"
 case "$command" in
     rust) install_rust ;;
+    validate-source) validate_source ;;
     prepare) prepare ;;
     resources) resources ;;
     compile) compile ;;
@@ -166,5 +173,5 @@ case "$command" in
         compile
         python3 "$repo/scripts/collect.py" "$source_dir" "$artifacts"
         ;;
-    *) die "Usage: $0 checkout [ref] | rust | prepare | resources | compile | all [ref]" ;;
+    *) die "Usage: $0 checkout [ref] | validate-source | rust | prepare | resources | compile | all [ref]" ;;
 esac

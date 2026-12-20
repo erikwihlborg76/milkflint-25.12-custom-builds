@@ -22,10 +22,11 @@ defaults:
 jobs:
   source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     outputs:
       ref: ${{ steps.revision.outputs.ref }}
       sha: ${{ steps.revision.outputs.sha }}
+      version: ${{ steps.revision.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -41,19 +42,30 @@ jobs:
         run: |
           ref=$(cat artifacts/reports/upstream-ref.txt)
           sha=$(cat artifacts/reports/upstream-commit.txt)
+          version=$(cat artifacts/reports/upstream-version.txt)
           build_sha=$(cat artifacts/reports/build-repo-commit.txt)
           {
             printf '### Firmware source revisions\n\n'
             printf -- "- Upstream ref \`%s\`\n" "$ref"
+            printf -- "- MilkFlint version \`%s\`\n" "$version"
             printf -- "- MilkFlint commit [\`%s\`](https://github.com/OddBlueDog/openwrt/commit/%s)\n" "$sha" "$sha"
             printf -- "- Build repository commit [\`%s\`](%s/%s/commit/%s)\n" \
               "$build_sha" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$build_sha"
           } >> "$GITHUB_STEP_SUMMARY"
-          printf 'ref=%s\nsha=%s\n' "$ref" "$sha" >> "$GITHUB_OUTPUT"
-      - name: Check MilkFlint AP interface
-        run: python3 scripts/check-ap-interface.py .work/openwrt 2>&1 | tee artifacts/reports/ap-interface.log
-      - name: Upload source diagnostics
-        if: failure()
+          printf 'ref=%s\nsha=%s\nversion=%s\n' "$ref" "$sha" "$version" >> "$GITHUB_OUTPUT"
+      - name: Validate upstream source and apply patches
+        run: bash scripts/build.sh validate-source 2>&1 | tee artifacts/reports/ap-interface.log
+      - name: Test first-boot role defaults
+        run: python3 scripts/test-role-defaults.py 2>&1 | tee artifacts/reports/role-defaults-tests.log
+      - name: Compile and test the patched native mode logic
+        run: |
+          (
+            cd .work/openwrt/milkflint/rust
+            rustfmt --check crates/milkflint-network/src/mode/switch.rs
+            cargo test --locked -p milkflint-network --lib mode::
+          ) 2>&1 | tee artifacts/reports/native-mode-tests.log
+      - name: Upload source validation reports
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: milkflint-ex5601-source-diagnostics-${{ github.run_attempt }}
@@ -77,10 +89,12 @@ jobs:
         env:
           UPSTREAM_REF: ${{ needs.source.outputs.ref }}
           UPSTREAM_SHA: ${{ needs.source.outputs.sha }}
+          MILKFLINT_VERSION: ${{ needs.source.outputs.version }}
         run: |
           mkdir -p artifacts/reports
           bash scripts/build.sh checkout "$UPSTREAM_SHA" 2>&1 | tee artifacts/reports/checkout.log
           test "$(cat artifacts/reports/upstream-commit.txt)" = "$UPSTREAM_SHA"
+          test "$(cat artifacts/reports/upstream-version.txt)" = "$MILKFLINT_VERSION"
           printf '%s\n' "$UPSTREAM_REF" > artifacts/reports/upstream-ref.txt
       - name: Prepare Ubuntu
         run: |
@@ -103,7 +117,7 @@ jobs:
       - name: Upload firmware and reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: milkflint-ex5601-ubootmod-${{ matrix.role }}
+          name: milkflint-ex5601-ubootmod-${{ matrix.role }}-${{ needs.source.outputs.version }}
           path: artifacts/
           if-no-files-found: error
           compression-level: 1
@@ -124,32 +138,34 @@ jobs:
       contents: write
     env:
       UPSTREAM_SHA: ${{ needs.source.outputs.sha }}
+      MILKFLINT_VERSION: ${{ needs.source.outputs.version }}
     steps:
       - name: Download validated firmware bundles
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: milkflint-ex5601-ubootmod-*
+          pattern: milkflint-ex5601-ubootmod-*-${{ needs.source.outputs.version }}
       - name: Create router and AP draft prereleases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for role in router ap; do
-            bundle="milkflint-ex5601-ubootmod-$role"
+            bundle="milkflint-ex5601-ubootmod-$role-$MILKFLINT_VERSION"
             (
               cd "$bundle"
               test "$(cat reports/role.txt)" = "$role"
               test "$(cat reports/upstream-commit.txt)" = "$UPSTREAM_SHA"
+              test "$(cat reports/upstream-version.txt)" = "$MILKFLINT_VERSION"
               test "$(cat reports/build-repo-commit.txt)" = "$GITHUB_SHA"
               sha256sum --check SHA256SUMS
               zip -q -r "../$bundle.zip" .
             )
           done
-          cmp milkflint-ex5601-ubootmod-router/reports/feed-revisions.tsv \
-            milkflint-ex5601-ubootmod-ap/reports/feed-revisions.tsv
+          cmp "milkflint-ex5601-ubootmod-router-$MILKFLINT_VERSION/reports/feed-revisions.tsv" \
+            "milkflint-ex5601-ubootmod-ap-$MILKFLINT_VERSION/reports/feed-revisions.tsv"
           for role in router ap; do
             tag="ex5601-$role-${UPSTREAM_SHA:0:7}-$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-            gh release create "$tag" "milkflint-ex5601-ubootmod-$role.zip" \
+            gh release create "$tag" "milkflint-ex5601-ubootmod-$role-$MILKFLINT_VERSION.zip" \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
-              --title "MilkFlint EX5601 $role (${UPSTREAM_SHA:0:7})" \
+              --title "MilkFlint $MILKFLINT_VERSION EX5601 $role" \
               --notes "Experimental firmware. Hardware validation is pending. MilkFlint source commit $UPSTREAM_SHA. See the [IP settings and flashing instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)."
           done
